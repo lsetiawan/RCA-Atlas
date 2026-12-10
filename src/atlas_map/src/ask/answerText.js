@@ -1,13 +1,15 @@
-// The answer's plain text as blocks for rendering: paragraphs, bullets (nested by indent), and section labels,
-// with inline **bold** and [n] citations (a run like [1-15] is one { n, to }). Numbers the evidence does not know stay as plain text.
+// The answer's plain text as blocks for rendering: paragraphs, bullets (nested by indent), section labels, and fenced
+// code (a download recipe's script, ```python ... ```, kept line for line), with inline **bold** and [n] citations (a
+// run like [1-15] is one { n, to }). Numbers the evidence does not know stay as plain text.
 
 const LIST = /^(\s*)[-*•]\s+(.*)$/;
-const CITE = /\s*\[(\d+(?:\s*[,–-]\s*\d+)*)\]/g;
+// Ranges take any hyphen: Groq's GPT-OSS writes [1‑6] with U+2011, a non-breaking hyphen.
+const CITE = /\s*\[(\d+(?:\s*[,–\u2010-\u2012-]\s*\d+)*)\]/g;
 
 // A marker's citations: single numbers, and ranges ([1-15]) as one { n, to } when they span three or more.
 function cites(group) {
   return group.split(/\s*,\s*/).flatMap(part => {
-    const [a, b] = part.split(/\s*[–-]\s*/).map(Number);
+    const [a, b] = part.split(/\s*[–\u2010-\u2012-]\s*/).map(Number);
     if (!(b > a && b - a < 50)) return [{ n: a }];
     return b - a >= 2 ? [{ n: a, to: b }] : [{ n: a }, { n: b }];
   });
@@ -43,7 +45,15 @@ export function parseAnswer(text, known = new Set()) {
     return Math.min(2, indents.length - 1);
   };
   const nextLine = i => lines.slice(i + 1).find(l => l.trim());
+  let code = null;   // the open fenced block: { lang, lines }
   lines.forEach((raw, i) => {
+    const fence = /^\s*```\s*([\w+-]*)\s*$/.exec(raw);
+    if (code) {
+      if (fence) { blocks.push({ type: "code", lang: code.lang, text: code.lines.join("\n") }); code = null; }
+      else code.lines.push(raw);
+      return;
+    }
+    if (fence) { close(); indents = []; code = { lang: fence[1] || "", lines: [] }; return; }
     const line = raw.trim();
     if (!line || /^-{3,}$/.test(line)) { indents = []; return close(); }
     const li = LIST.exec(raw);
@@ -55,5 +65,6 @@ export function parseAnswer(text, known = new Set()) {
     (para ??= []).push(line);
   });
   close();
+  if (code) blocks.push({ type: "code", lang: code.lang, text: code.lines.join("\n") });   // an unclosed fence runs to the end
   return blocks;
 }

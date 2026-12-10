@@ -10,7 +10,7 @@ import json
 import shutil
 import sqlite3
 from collections import Counter, defaultdict
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from axial_agent_tools import FIGURES, TOOL_SCHEMAS, _finite_float, parse_focal_csv, parse_hypo71
@@ -146,7 +146,7 @@ def main() -> None:
         {"source_id":"axial_hypo71_full","title":"Axial HYPO71 earthquake catalog","url":f"{BASE}/hypo71.dat","source_type":"structured_catalog","record_count":len(events)},
         {"source_id":"axial_hypo71_daily","title":"Axial daily HYPO71 catalogs","url":f"{BASE}/hypo71.html","source_type":"daily_catalog_index","date_semantics":"UTC"},
         {"source_id":"axial_ph2dt_daily","title":"Axial daily ph2dt arrival catalogs","url":f"{BASE}/ph2dt.html","source_type":"phase_pick_catalog_index","date_semantics":"UTC"},
-        {"source_id":"axial_focal","title":"Axial focal mechanisms","url":f"{BASE}/Focal%20Mechanisms.html","source_type":"focal_mechanism_catalog"},
+        {"source_id":"axial_focal","title":"Axial focal mechanisms","url":f"{BASE}/FocalMechanisms.html","source_type":"focal_mechanism_catalog"},
         {"source_id":"axial_rsam","title":"Axial RSAM","url":f"{BASE}/rsam.html","source_type":"continuous_amplitude_figures","update_frequency":"hourly"},
     ]
     entities = [
@@ -195,7 +195,7 @@ def main() -> None:
     }
     (out/"manifest.json").write_text(json.dumps(manifest,indent=2)+"\n")
     (out/"tool_manifest.json").write_text(json.dumps({"tools":TOOL_SCHEMAS},indent=2)+"\n")
-    validation = {"ok":True,"event_rows_match_source":len(events)==317696,"record_keys_unique":len({e['record_key'] for e in events})==len(events),"chronological":all(events[i]['origin_time_utc']<=events[i+1]['origin_time_utc'] for i in range(len(events)-1)),"duplicate_id_groups":manifest["duplicate_id_groups"],"event_count_2026_09_18":len(by_day.get("2026-09-18",[])),"focal_schema_normalized":True}
+    validation = {"ok":True,"event_rows_match_source":len(events)==sum(1 for line in (source/"hypo71.dat").read_text(encoding="utf-8", errors="replace").splitlines()[1:] if line.strip()),"record_keys_unique":len({e['record_key'] for e in events})==len(events),"chronological":all(events[i]['origin_time_utc']<=events[i+1]['origin_time_utc'] for i in range(len(events)-1)),"duplicate_id_groups":manifest["duplicate_id_groups"],"event_count_2026_09_18":len(by_day.get("2026-09-18",[])),"focal_schema_normalized":True}
     (out/"validation_report.json").write_text(json.dumps(validation,indent=2)+"\n")
 
 

@@ -7,6 +7,7 @@ import collections
 import hashlib
 import html
 import json
+import math
 import re
 import shutil
 from datetime import datetime, timezone
@@ -54,29 +55,46 @@ def official_ooi_hardware(cache_root: Path) -> dict[str, dict]:
     unlisted historical records deliberately remain unresolved.
     """
     result: dict[str, dict] = {}
-    for path in sorted(cache_root.glob("RS*.html")):
+    # RS pages are the RCA's own sites; CE pages are Coastal Endurance platforms the RCA powers (CE04OSBP).
+    for path in sorted([*cache_root.glob("RS*.html"), *cache_root.glob("CE*.html")]):
         raw = path.read_text(encoding="utf-8", errors="replace")
         for row in re.findall(r"(?is)<tr[^>]*>(.*?)</tr>", raw):
             cells = re.findall(r"(?is)<td[^>]*>(.*?)</td>", row)
             if len(cells) < 5:
                 continue
             canonical = _html_text(cells[0])
-            if not canonical.startswith("RS"):
+            if not canonical.startswith(("RS", "CE")):
                 continue
             instrument_class = _html_text(cells[3])
             make_model = _html_text(cells[4])
             if not make_model or " - " not in make_model:
                 continue
             manufacturer, model = (part.strip() for part in make_model.split(" - ", 1))
+            depth = re.fullmatch(r"(\d+(?:\.\d+)?)\s*m", _html_text(cells[1]))
             result[canonical] = {
                 "manufacturer": manufacturer,
                 "model": model,
                 "instrument_class": instrument_class,
+                "depth_m": float(depth.group(1)) if depth else None,
+                "node_name": _html_text(cells[2]),
                 "source_url": f"https://oceanobservatories.org/site/{path.stem.casefold()}/",
                 "source_file": path.name,
                 "source_sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
             }
     return result
+
+
+# What each kind of node on the OOI site pages is, so a reader can tell the moving instruments from the fixed ones.
+MOUNT_KINDS = {
+    "Shallow Profiler": ", the science pod that a winch lets rise from the 200 m platform through the water column toward the surface",
+    "200m Platform": ", the Platform Interface Controller, fixed on the mooring platform 200 m below the sea surface",
+    "Wire-Following Profiler": ", the deep profiler, which moves along the mooring cable from 150 m below the sea surface to near the bottom",
+    "Low-Power JBox": ", a seafloor junction box", "Medium-Power JBox": ", a seafloor junction box",
+    "Primary Node": ", a seafloor primary node", "Low-Voltage Node": ", a seafloor low-voltage node",
+}
+
+
+WORKER_IDS = Path(__file__).resolve().parents[1] / "atlas_worker" / "src" / "instrument_ids.json"
 
 
 def build(data_root: Path, output: Path) -> None:
@@ -160,6 +178,11 @@ def build(data_root: Path, output: Path) -> None:
     )
     sources["SOURCE-COSZO-DEPLOYMENT-SITES"] = source(
         "SOURCE-COSZO-DEPLOYMENT-SITES", "COSZO Deployment Sites", "coszo/COSZO Deployment Sites.xlsx", "spreadsheet",
+    )
+    sources["SOURCE-DATA-UCSD-ASCPR"] = source(
+        "SOURCE-DATA-UCSD-ASCPR", "Data from: Calibrated absolute seafloor pressure measurements for geodesy in Cascadia "
+        "(Cook et al., 2023)", "https://library.ucsd.edu/dc/object/bb6529640g", "dataset",
+        source_url="https://doi.org/10.6075/J0F18ZXJ",
     )
     sources["SOURCE-COSZO-DESCRIPTION"] = source(
         "SOURCE-COSZO-DESCRIPTION", "COSZO Description", "coszo/COSZO_Description.pdf", "pdf",
@@ -418,11 +441,30 @@ def build(data_root: Path, output: Path) -> None:
         "confirmed_PI_instrument", "installed_2018_deployment_extended_to_2024",
         [ev("SOURCE-WEB-AXIAL-SCPR", "PAGE-9a8362401e5b983a-CHUNK-001"),
          ev("SOURCE-LITERATURE", "COSZO-REF-084", "DOI 10.1029/2022EA002434")],
-        coszo_role=None, aliases=[], site="RS03CCAL", node="MJ03F", station=None, network=None,
-        instrument_code="SCPRAAA301", latitude=45.954833, longitude=-130.009333, depth_m=1535,
+        # OOI's pages write SCPRAAA301; its vocabulary and asset management, which the answers cite, RS03CCAL-MJ03F-09-SCPRAA301.
+        coszo_role=None, aliases=["SCPRAA301", "RS03CCAL-MJ03F-09-SCPRAA301"], site="RS03CCAL", node="MJ03F", station=None, network=None,
+        instrument_code="09-SCPRAA301", latitude=45.954833, longitude=-130.009333, depth_m=1535,
         manufacturer="Scripps Institution of Oceanography", model="SCPR",
         sensor_components=["two quartz pressure gauges", "piston-gauge calibrator"], source_system="OOI PI instrument page",
-        source_urls=[sources["SOURCE-WEB-AXIAL-SCPR"]["source_url"]], arcada_document_id=None, notes=None,
+        # Its position and depth are the paper's (45° 57.29' N, 130° 0.56' W, 1,535 m), so the paper is cited too.
+        source_urls=[sources["SOURCE-WEB-AXIAL-SCPR"]["source_url"], "https://doi.org/10.1029/2022EA002434"], arcada_document_id=None,
+        notes="Earlier SCPR unit 001 (2013-2015, short mooring near ASHES) is its own record, SCPR-UNIT001-2013.",
+    )
+    # The SCPR before the cabled one: a separate instrument, about 2.3 km south-southwest, recovered in 2015.
+    add(
+        "SCPR-UNIT001-2013", "Axial Self-Calibrating Pressure Recorder unit 001 (2013-2015 short mooring)",
+        "self_calibrating_pressure_recorder", "Axial Seamount summit caldera, NE of ASHES", ["Regional Cabled Array"],
+        "time_bounded_campaign", "deployed_7_September_2013_recovered_23_August_2015",
+        [ev("SOURCE-LITERATURE", "OOI-ZOT-036", "DOI 10.1002/2016EA000190")],
+        coszo_role=None, aliases=[], site=None, node=None, station=None, network=None, instrument_code=None,
+        latitude=45.93438, longitude=-130.01178, depth_m=1541,
+        manufacturer="Scripps Institution of Oceanography", model="SCPR (unit 001)",
+        sensor_components=["two Paroscientific 410K quartz pressure gauges (serial numbers 116504 and 118710)", "piston-gauge calibrator"],
+        source_system="literature", source_urls=["https://doi.org/10.1002/2016EA000190"], arcada_document_id=None,
+        notes="Deployed with ROV Jason on 7 September 2013 as a short mooring with flotation, in the summit caldera NE of the "
+              "ASHES vent field, and released to the surface on 23 August 2015 (Sasagawa et al., 2016). Autonomous, not "
+              "cabled: an earlier instrument than the cabled SCPR RS03CCAL-MJ03F-09-SCPRAA301 at Central Caldera. The paper's "
+              "text reads 130.01178°E; its minus sign was lost in extraction, and the site is west of Greenwich.",
     )
     add(
         "AOABPA301", "Axial Central Caldera A-0-A self-calibrating pressure instrument",
@@ -475,6 +517,109 @@ def build(data_root: Path, output: Path) -> None:
         notes="Campaign instrument above a fracture near Phoenix vent; not a persistent RCA core sensor.",
     )
 
+    # Coastal Endurance platforms the RCA powers. Arcada catalogs only RS sites, so their cabled benthic
+    # experiment packages were missing from the inventory and the map. Each official site inventory lists the
+    # deployed instruments with depth, node, and make and model; the platform position is the one OOI ERDDAP
+    # publishes for its datasets (geospatial_lat_min / _lon_min, retrieved 2026-10-21).
+    CE_PLATFORMS = {
+        "CE04OSBP": {"name": "Oregon Offshore Cabled Benthic Experiment Package", "short": "Oregon Offshore Benthic Package",
+                     "latitude": 44.369304, "longitude": -124.953627, "page_id": "PAGE-34b765b7df994841",
+                     "erddap": "ooi-ce04osbp-lj01c-06-ctdbpo108"},   # LJ01C and LV01C, off primary node PN1C
+        "CE02SHBP": {"name": "Oregon Shelf Cabled Benthic Experiment Package", "short": "Oregon Shelf Benthic Package",
+                     "latitude": 44.637184, "longitude": -124.305648, "page_id": "PAGE-5680ede0e6f1351f",
+                     "erddap": "ooi-ce02shbp-lj01d-06-ctdbpn106",   # LJ01D and MJ01C, off primary node PN1D
+                     # The planned COSZO Oregon Shelf (CZSHF) station is at the same spot, so both are one map site;
+                     # its established name stays: "Oregon Shelf".
+                     "location": "Oregon Shelf"},
+    }
+    for site, platform in CE_PLATFORMS.items():
+        sources[f"SOURCE-OOI-ERDDAP-{site}"] = source(
+            f"SOURCE-OOI-ERDDAP-{site}", f"OOI ERDDAP {platform['name']} datasets",
+            "https://erddap.dataexplorer.oceanobservatories.org/erddap/", "official_data_service",
+            source_url=f"https://erddap.dataexplorer.oceanobservatories.org/erddap/info/{platform['erddap']}/index.json",
+        )
+        sources[f"SOURCE-WEB-{site}"] = source(
+            f"SOURCE-WEB-{site}", f"{site}: {platform['name']}", "Websites/pages.jsonl", "web_page",
+            source_url=f"https://oceanobservatories.org/site/{site.lower()}/", page_id=platform["page_id"],
+        )
+    CE_TYPES = {"ADCPS": "adcp", "ADCPT": "adcp", "CTDBP": "ctd", "DOSTA": "dissolved_oxygen", "VEL3D": "three_dimensional_current_meter",
+                "OPTAA": "spectrophotometer", "PCO2W": "pco2", "PHSEN": "ph", "HYDBB": "hydrophone", "CAMDS": "camera",
+                "ZPLSC": "sonar"}
+    known = {r["canonical_id"] for r in records}
+    # Two instruments of one class on a platform (CE02SHBP's SAMI-pH and SeapHOx) are told apart by model.
+    class_counts = collections.Counter((c.split("-")[0], re.sub(r"\s*\([A-Z0-9]+\)$", "", h["instrument_class"]))
+                                       for c, h in ooi_hardware.items() if c.split("-")[0] in CE_PLATFORMS)
+    for canonical, hardware in sorted(ooi_hardware.items()):
+        site, node, code = canonical.split("-", 2)
+        platform = CE_PLATFORMS.get(site)
+        if not platform or canonical in known:
+            continue
+        cls = code.split("-", 1)[-1][:5]   # "07-VEL3DC107" -> "VEL3D"
+        if cls not in CE_TYPES:
+            raise RuntimeError(f"{canonical}: no instrument type for OOI class {cls}; add it to CE_TYPES")
+        label = re.sub(r"\s*\([A-Z0-9]+\)$", "", hardware["instrument_class"])   # "CTD (CTDBPO)" -> "CTD"
+        official = label
+        if cls.startswith("ADCP"):   # OOI's "Velocity Profiler (75 kHz)"; the RCA's own records say ADCP
+            freq = re.search(r"\(([^)]*kHz)\)", label, re.I)
+            label = f"ADCP ({freq.group(1).replace('kHz', ' kHz').replace('  ', ' ')})" if freq else "ADCP"
+        # OOI's class wording, as the RCA's own records name the same classes (RS...VEL3DB "3D Current Meter").
+        label = {"3-D Single Point Velocity Meter": "3D Current Meter", "Broadband Acoustic Receiver (Hydrophone)": "Broadband Hydrophone",
+                 "pCO2 Water": "pCO2 Sensor", "Seawater pH": "pH Sensor", "Bio-acoustic Sonar (Coastal)": "Bio-acoustic Sonar"}.get(label, label)
+        if class_counts[(site, official)] > 1:
+            label = f"{label} ({hardware['model']})"
+        add(
+            # The short platform name keeps instrument names readable in lists; the location keeps the full one.
+            canonical, f"{platform['short']} {label}", CE_TYPES[cls], platform.get("location", platform["name"]),
+            ["Coastal Endurance Array", "Regional Cabled Array"], "official_inventory_instance", "listed_on_official_OOI_site_inventory",
+            [ev("SOURCE-OOI-SITE-INVENTORY", canonical, f"{hardware['source_file']} sha256:{hardware['source_sha256']}"),
+             ev(f"SOURCE-WEB-{site}", f"{platform['page_id']}-CHUNK-001"),
+             ev(f"SOURCE-OOI-ERDDAP-{site}", canonical, "NC_GLOBAL geospatial_lat_min/lon_min")],
+            coszo_role=None, aliases=[f"{platform['name']} {label}", f"{site} {label}"]
+            + ([f"{platform['short']} {official}"] if official != label and class_counts[(site, official)] == 1 else []), site=site, node=node, station=None, network=None, instrument_code=code,
+            latitude=platform["latitude"], longitude=platform["longitude"], depth_m=hardware["depth_m"],
+            manufacturer=hardware["manufacturer"], model=hardware["model"], sensor_components=[],
+            source_system="official OOI site inventory", source_urls=[hardware["source_url"]], arcada_document_id=None,
+            notes=f"On the {hardware['node_name']} of a Coastal Endurance platform powered and connected by the Regional Cabled Array.",
+            official_ooi_instrument_class=hardware["instrument_class"],
+        )
+
+    # Current RCA instruments that OOI publishes data for (ERDDAP dataset, RCA QA/QC plots, Nereus status) but Arcada
+    # predates: the Axial shallow profiler's replacement vertical ADCP (VADCPB301, deployed August 2024) and the
+    # temperature probe deployed with the International District fluid sampler (D1000A301). Each sits on the same
+    # platform port as an Arcada record, whose position and depth it takes: asset-management lists VADCPB301's
+    # 2025 deployment 20 km from its mooring and marks D1000A301's 2026 position preliminary.
+    sources["SOURCE-OOI-ASSET-MANAGEMENT"] = source(
+        "SOURCE-OOI-ASSET-MANAGEMENT", "OOI asset management deployment sheets", "official_public_web", "official_data_repository",
+        source_url="https://github.com/oceanobservatories/asset-management/tree/master/deployment",
+    )
+    sources["SOURCE-OOI-ERDDAP-RCA"] = source(
+        "SOURCE-OOI-ERDDAP-RCA", "OOI ERDDAP Regional Cabled Array datasets",
+        "https://erddap.dataexplorer.oceanobservatories.org/erddap/", "official_data_service",
+        source_url="https://erddap.dataexplorer.oceanobservatories.org/erddap/tabledap/allDatasets.html",
+    )
+    by_canonical = {r["canonical_id"]: r for r in records}
+    ooi_data_only = [
+        ("RS03AXPS-PC03A-06-VADCPB301", "RS03AXPS-PC03A-06-VADCPA301", "Axial Seamount Shallow Profiler Vertical ADCP", "adcp",
+         "Replaced VADCPA301 on the shallow profiler's 200 m platform in August 2024."),
+        ("RS03INT1-MJ03C-07-D1000A301", "RS03INT1-MJ03C-07-RASFLA301", "International District Fluid Sampler Temperature Probe", "thermistor",
+         "The high-temperature probe deployed with the Remote Access Fluid Sampler on port 07 (same OOI asset)."),
+    ]
+    for canonical, sibling_id, name, typ, note in ooi_data_only:
+        sibling = by_canonical[sibling_id]
+        site, node, code = canonical.split("-", 2)
+        add(
+            canonical, name, typ, sibling["location"], ["Regional Cabled Array"], "ooi_data_instance", "publishing_OOI_data",
+            [ev("SOURCE-OOI-ASSET-MANAGEMENT", canonical, f"deployment/{site}_Deploy.csv"),
+             ev("SOURCE-OOI-ERDDAP-RCA", canonical, f"ooi-{canonical.lower()}")],
+            coszo_role=None, aliases=[], site=site, node=node, station=None, network=None, instrument_code=code,
+            latitude=sibling["latitude"], longitude=sibling["longitude"], depth_m=sibling["depth_m"],
+            manufacturer=None, model=None, sensor_components=[], source_system="OOI asset management",
+            source_urls=sibling["source_urls"], arcada_document_id=None, notes=note,
+        )
+    # The OOI site page lists the deep profiler's second FLNTU as RS01SBPD-DP01A-03-FLNTUA104; every FLNTU before it
+    # ran on port 04, and port 03 carries the CDOM fluorometer, so the page's code is kept as an alias of Arcada's.
+    by_canonical["RS01SBPD-DP01A-04-FLNTUA104"]["aliases"].append("RS01SBPD-DP01A-03-FLNTUA104")
+
     # Reference-only IDs linked in Arcada. They stay visibly unresolved rather than being silently dropped.
     ref_types = {
         "PI-MASSP-ASHES": ("mass_spectrometer", "ASHES PI mass spectrometer"),
@@ -516,19 +661,168 @@ def build(data_root: Path, output: Path) -> None:
         ("COSZO-BPR-O5", "Bottom pressure recorder O5", "bottom_pressure_recorder", "O5", 44.2889, -124.6838, None),
         ("COSZO-BPR-O6", "Bottom pressure recorder O6", "bottom_pressure_recorder", "O6", 44.4512, -124.3616, None),
     ]
+    ascpr = ev("SOURCE-DATA-UCSD-ASCPR", locator="Technical Details: collection site coordinates")
+    # A benchmark's record says what it is: listed only as a site, the five read as planned COSZO deployments.
+    benchmark = ("A benchmark of the 2014-2017 campaign-style absolute seafloor pressure surveys (Cook et al., 2023), "
+                 "occupied by an ROV carrying an Absolute Self-Calibrating Pressure Recorder for a few hours a visit")
     for canonical, name, typ, location, lat, lon, note in related:
+        bpr = canonical.startswith("COSZO-BPR-")
         add(
-            canonical, name, typ, location, ["COSZO"], "deployment_site_reference", "status_not_stated_in_workbook",
-            [ev("SOURCE-COSZO-DEPLOYMENT-SITES", locator="Sheet1")], coszo_role="related_deployment_site_asset",
+            canonical, name, typ, location, ["COSZO"], "deployment_site_reference",
+            "surveyed_2014_to_2017" if bpr else "status_not_stated_in_workbook",
+            [ev("SOURCE-COSZO-DEPLOYMENT-SITES", locator="Sheet1"), *([ascpr] if bpr else [])],
+            coszo_role="related_deployment_site_asset",
             aliases=[], site=None, node=None, station=None, network=None, instrument_code=None,
             latitude=lat, longitude=lon, depth_m=None, manufacturer=None, model=None, sensor_components=[],
-            source_system="COSZO deployment-site workbook", source_urls=[], arcada_document_id=None, notes=note,
+            source_system="COSZO deployment-site workbook", source_urls=["https://doi.org/10.6075/J0F18ZXJ"] if bpr else [],
+            arcada_document_id=None, notes=f"{benchmark}; listed in the COSZO deployment-site workbook." if bpr else note,
         )
+    # O1 and O2 are not in the workbook, but are benchmarks of the same campaign-style absolute pressure surveys as O2B
+    # and O3-O6 (Cook et al., 2023), at the dataset's coordinates; O2B is a second benchmark about 100 m from O2.
+    for canonical, location, lat, lon in (("COSZO-BPR-O1", "O1", 44.5099, -125.4056), ("COSZO-BPR-O2", "O2", 44.4670, -125.2636)):
+        add(
+            canonical, f"Bottom pressure recorder {location}", "bottom_pressure_recorder", location, ["COSZO"],
+            "deployment_site_reference", "surveyed_2014_to_2017", [ascpr], coszo_role="related_deployment_site_asset",
+            aliases=[], site=None, node=None, station=None, network=None, instrument_code=None,
+            latitude=lat, longitude=lon, depth_m=None, manufacturer=None, model=None, sensor_components=[],
+            source_system="UC San Diego Library dataset (Cook et al., 2023)",
+            source_urls=["https://doi.org/10.6075/J0F18ZXJ"], arcada_document_id=None,
+            notes=f"{benchmark}; not in the COSZO deployment-site workbook.",
+        )
+
+    # Every ID the corpus knows an instrument by, so a record citing any of them finds it. OOI asset management and
+    # Nereus name instruments by their full reference designator, which can differ from the record's: a PI instrument
+    # catalogued by its bare code (CTDPFA110, PI-CAMPIA101), a page's spelling (SCPRAAA301 for SCPRAA301; A-0-A's
+    # AOABPA301 with a letter O for A0ABPA301), an OBS that EarthScope names as a station (AXBA1), or a code
+    # written without its port (RS03CCAL-MJ03F-BOTPTA301).
+    assets = read_jsonl(data_root / "OOIAssetManagement" / "entities.jsonl")
+    nereus = read_jsonl(data_root / "Nereus" / "graphrag" / "entities.jsonl")
+    ooi_refdes = sorted({e["reference_designator"] for e in assets + nereus
+                         if e.get("entity_type") == "instrument" and e.get("reference_designator")})
+    refdes_like = re.compile(r"^(?:RS|CE)\d{2}[A-Z0-9]{4}-[A-Z0-9]{5}-(?:[A-Z0-9]{2}-)?[A-Z0-9]{9}$")
+    fold = lambda code: code.upper().replace("O", "0")      # A0ABPA301 and AOABPA301 are one code
+    def own_ids(row):
+        ids = {row["canonical_id"], *(row.get("aliases") or [])}
+        if row.get("site") and row.get("node") and row.get("instrument_code"):
+            ids.add(f"{row['site']}-{row['node']}-{row['instrument_code']}")
+        return ids
+    def codes_of(row):
+        return {fold(i.split("-")[-1]) for i in own_ids(row) if re.fullmatch(r"[A-Z0-9-]+", i)}
+    known_ids = {i for row in records for i in own_ids(row)}
+    for refdes in ooi_refdes:
+        if refdes in known_ids:
+            continue
+        site, code = refdes.split("-")[0], fold(refdes.split("-")[-1])
+        owners = [row for row in records if code in codes_of(row) and (not row.get("site") or row["site"] == site)
+                  and row["record_status"] != "reference_only"]
+        if len(owners) == 1:
+            owners[0]["aliases"] = [*owners[0]["aliases"], refdes]
+    # An OBS is the EarthScope station at its position: OOI asset management deploys it within 25 m (AXBA1: 25.4 m) of the station
+    # metadata's coordinates; each OBS is its nearest station.
+    latest = {}
+    for e in assets:
+        a = e.get("attributes") or {}
+        r = a.get("Reference Designator") or ""
+        if e.get("entity_type") == "deployment" and re.search(r"-OBS[A-Z0-9]+$", r) and a.get("lat") and a.get("lon"):
+            if r not in latest or a.get("startDateTime", "") > latest[r][0]:
+                latest[r] = (a.get("startDateTime", ""), float(a["lat"]), float(a["lon"]))
+    stations = [row for row in records if row["canonical_id"].startswith("EARTHSCOPE-OO-") and row.get("latitude") is not None]
+    for r, (_, lat, lon) in latest.items():
+        dist = lambda row: math.hypot((lat - row["latitude"]) * 111_320, (lon - row["longitude"]) * 111_320 * math.cos(math.radians(lat)))
+        nearest = min(stations, key=dist, default=None)    # AXCC2's tilt station is 40 m from AXCC1's OBS
+        if nearest and dist(nearest) < 50 and r not in nearest["aliases"]:
+            nearest["aliases"] = [*nearest["aliases"], r]
+    # Instruments OOI asset management lists that no source above catalogues (the Central Caldera's Pinnacle ADCP and
+    # acoustic transponders, the Oregon Offshore cabled profiler moorings the RCA powers), so a record citing one has
+    # an instrument to show: named as asset management names them, at their latest deployment's position and depth.
+    # A code on the port of a catalogued instrument of the same class (the benthic package's test hydrophone
+    # HYDBBA110 beside HYDBBA105) is that instrument's alias instead. Engineering streams (ENG000000) are not instruments.
+    asset_nodes = {e["name"]: e["attributes"] for e in assets if e.get("entity_type") == "node"}
+    last_deployment = {}
+    for e in assets:
+        a = e.get("attributes") or {}
+        r = a.get("Reference Designator")
+        if e.get("entity_type") == "deployment" and r and a.get("startDateTime", "") >= last_deployment.get(r, {}).get("startDateTime", ""):
+            last_deployment[r] = a
+    type_of_class = collections.Counter()
+    for row in records:
+        code = (row.get("instrument_code") or "").split("-")[-1]
+        if re.fullmatch(r"[A-Z][A-Z0-9]{4}", code[:5]):
+            type_of_class[(code[:5], row["instrument_type"])] += 1
+    def class_type(cls):
+        found = [t for (c, t), _ in type_of_class.most_common() if c == cls]
+        return found[0] if found else {"PADCP": "adcp", "FETCH": "acoustic_ranging_station"}.get(cls, "instrument")
+    def refdes_of(row):
+        return f"{row['site']}-{row['node']}-{row['instrument_code']}" if row.get("site") and row.get("node") and row.get("instrument_code") else None
+    catalogued = {i for row in records for i in (row["canonical_id"], refdes_of(row), *(row.get("aliases") or [])) if i}
+    by_port = collections.defaultdict(list)
+    for row in records:
+        r = refdes_of(row) or row["canonical_id"]
+        if r.count("-") == 3:
+            site, node, port, code = r.split("-")
+            by_port[(site, node, port, code[:5])].append(row)
+    for e in sorted((e for e in assets if e.get("entity_type") == "instrument"), key=lambda e: e["reference_designator"]):
+        refdes = e["reference_designator"]
+        site, node, port, code = refdes.split("-")
+        if refdes in catalogued or code.startswith("ENG"):
+            continue
+        same_port = by_port.get((site, node, port, code[:5]), [])
+        if len(same_port) == 1:
+            same_port[0]["aliases"] = [*same_port[0]["aliases"], refdes]
+            continue
+        a, d = e.get("attributes") or {}, last_deployment.get(refdes) or {}
+        # A profiler mooring's instruments carry the water depth, as the RS records do (their range follows from the node).
+        order = ("water_depth",) if node[:2] in ("SF", "PC", "DP") else ("deployment_depth", "water_depth")
+        depth = next((float(d[k]) for k in order if re.fullmatch(r"\d+(?:\.\d+)?", str(d.get(k) or ""))), None)
+        place = asset_nodes.get(f"{site}-{node}", {}).get("site") or site
+        # OOI's class wording, as the RCA's own records name the same classes; two of a class at one node by model.
+        name = re.sub(r"\b(pCO2 Water|Seawater pH|Photosynthetically Available Radiation|3-D Single Point Velocity Meter|Single Point Velocity Meter|Nitrate|Bio-acoustic Sonar \(Coastal\))$",
+                      lambda m: {"pCO2 Water": "pCO2 Sensor", "Seawater pH": "pH Sensor", "Photosynthetically Available Radiation": "PAR Sensor",
+                                 "3-D Single Point Velocity Meter": "3D Current Meter", "Single Point Velocity Meter": "Current Meter",
+                                 "Nitrate": "Nitrate Sensor", "Bio-acoustic Sonar (Coastal)": "Bio-acoustic Sonar"}[m.group(1)], e["name"])
+        twins = [x for x in assets if x.get("entity_type") == "instrument" and x.get("name") == e["name"]
+                 and x["reference_designator"].split("-")[:2] == [site, node]]
+        if len(twins) > 1 and a.get("model"):
+            name += f" ({a['model']})"
+        add(
+            refdes, name, class_type(code[:5]), place,
+            ["Coastal Endurance Array", "Regional Cabled Array"] if site.startswith("CE") else ["Regional Cabled Array"],
+            "ooi_asset_instance", "deployed_now" if a.get("deployed_now") else "recovered",
+            [ev("SOURCE-OOI-ASSET-MANAGEMENT", refdes, f"deployment/{site}_Deploy.csv")],
+            coszo_role=None, aliases=[e["name"]] if name != e["name"] else [], site=site, node=node, station=None, network=None, instrument_code=f"{port}-{code}",
+            latitude=float(d["lat"]) if d.get("lat") else None, longitude=float(d["lon"]) if d.get("lon") else None,
+            depth_m=depth, manufacturer=(a.get("manufacturer") or "").removeprefix("PI ") or None, model=a.get("model") or None,
+            sensor_components=[], source_system="OOI asset management",
+            source_urls=[sources["SOURCE-OOI-ASSET-MANAGEMENT"]["source_url"]], arcada_document_id=None,
+            notes=f"OOI asset management lists {a.get('deployments')} deployment(s); {'deployed now' if a.get('deployed_now') else 'none current'}.",
+        )
+
+    # A COSZO station's EarthScope name (EARTHSCOPE-OO-CZMID) is each instrument the station holds; a reference
+    # designator is also written without its port.
+    for row in records:
+        extra = [f"EARTHSCOPE-OO-{row['station']}"] if row["canonical_id"].startswith("COSZO-OO-") and row.get("station") else []
+        for i in sorted(own_ids(row)):
+            if refdes_like.match(i) and i.count("-") == 3:
+                site, node, _, code = i.split("-")
+                extra.append(f"{site}-{node}-{code}")
+        row["aliases"] = [*row["aliases"], *[x for x in dict.fromkeys(extra) if x not in own_ids(row)]]
+
+    # What each instrument is mounted on, from the OOI site page's node column (else asset management's node names): a profiler mooring holds a fixed 200 m
+    # platform and a moving profiler, whose instruments otherwise share a name ("Shallow Profiler CTD Profiler").
+    # A node keeps its part across deployments, so a record the page no longer lists takes its node's.
+    mounts = {node: (a["name"], sources["SOURCE-OOI-ASSET-MANAGEMENT"]["source_url"]) for node, a in asset_nodes.items() if a.get("name")}
+    mounts |= {"-".join(c.split("-")[:2]): (h["node_name"], h["source_url"]) for c, h in ooi_hardware.items()}
+    for row in records:
+        mount = mounts.get(f"{row['site']}-{row['node']}" if row.get("site") and row.get("node") else "-".join(row["canonical_id"].split("-")[:2]))
+        if mount:
+            row["mounted_on"] = mount[0]
+            if mount[1] not in row["source_urls"]:
+                row["source_urls"].append(mount[1])
 
     # Entity and relationship layer.
     entities: dict[str, dict] = {}
     relationships: list[dict] = []
-    for name, typ in [("Regional Cabled Array", "observatory"), ("COSZO", "project")]:
+    for name, typ in [("Regional Cabled Array", "observatory"), ("COSZO", "project"), ("Coastal Endurance Array", "observatory")]:
         entities[entity_id(name)] = {"entity_id": entity_id(name), "name": name, "type": typ, "method": "curated_literal_vocabulary"}
     for row in records:
         type_name = row["instrument_type"]
@@ -584,6 +878,18 @@ def build(data_root: Path, output: Path) -> None:
             f"Deployment state: {row['deployment_state']}\nAliases: {aliases}\n"
             f"Sensor components: {components}"
         )
+        # The new COSZO cabled sensors (the map's PLANNED ones) said only "documented project instance" and were
+        # answered as if they were recording.
+        # An RCA instrument COSZO builds on said only "Projects: Regional Cabled Array, COSZO", and "which pressure
+        # gauges are part of COSZO?" left out the Slope Base and Hydrate Ridge tidal gauges.
+        if row.get("coszo_role") == "existing_RCA_foundation":
+            text += ("\nCOSZO: part of COSZO, one of the existing RCA instruments COSZO builds on, already deployed "
+                     "and returning real-time data.")
+        if row.get("coszo_role") in ("new_sensor_suite", "Oregon_Shelf_suite"):
+            text += ("\nPlanned: a COSZO sensor not yet operating. All data streams will be available to download "
+                     "through EarthScope once all systems are operational.")
+        if row.get("mounted_on"):
+            text += f"\nMounted on: {row['mounted_on']}{MOUNT_KINDS.get(re.sub(r' [(].*', '', row['mounted_on']), '')}"
         if row.get("measurement_roles"):
             text += f"\nMeasurement roles: {', '.join(row['measurement_roles'])}"
         if row.get("manufacturer"):
@@ -610,6 +916,17 @@ def build(data_root: Path, output: Path) -> None:
 
     write_jsonl(output / "instruments.jsonl", records)
     write_jsonl(output / "chunks.jsonl", chunks)
+    # Every reference designator or station id a record goes by -> its chunk, for the Worker to fetch an instrument's
+    # record by whichever id a question or record gives (instrument_ids.json, beside asset_directory.json).
+    id_pattern = re.compile(r"^(?:(?:RS|CE)\d{2}[A-Z0-9]{4}-[A-Z0-9]{5}-(?:[A-Z0-9]{2}-)?[A-Z0-9]{9}|EARTHSCOPE-OO-[A-Z0-9]{3,6})$")
+    instrument_ids = {}
+    for c in chunks:
+        row = next(r for r in records if r["canonical_id"] == c["canonical_id"])
+        for i in (row["canonical_id"], *(row.get("aliases") or [])):
+            if id_pattern.match(i) and not (i in instrument_ids and i != row["canonical_id"]):
+                instrument_ids[i] = c["chunk_id"]
+    if WORKER_IDS.parent.exists():
+        WORKER_IDS.write_text(json.dumps(dict(sorted(instrument_ids.items())), indent=0) + "\n")
     write_jsonl(output / "entities.jsonl", entity_rows)
     write_jsonl(output / "sources.jsonl", source_rows)
     write_jsonl(output / "relationships.jsonl", relationships)
@@ -626,10 +943,12 @@ def build(data_root: Path, output: Path) -> None:
     write_jsonl(output / "instrument_types.jsonl", type_rows)
 
     # Human-readable complete list.
-    status_order = ["catalogued_instance", "documented_project_instance", "confirmed_PI_instrument",
+    status_order = ["catalogued_instance", "official_inventory_instance", "ooi_data_instance", "documented_project_instance", "confirmed_PI_instrument",
                     "time_bounded_campaign", "reference_only", "deployment_site_reference"]
     labels = {
         "catalogued_instance": "RCA catalogued instrument and deployment records",
+        "official_inventory_instance": "Coastal Endurance instruments the RCA powers (official OOI site inventory)",
+        "ooi_data_instance": "Current RCA instruments OOI publishes data for that Arcada predates",
         "documented_project_instance": "COSZO site-specific instrument suite",
         "confirmed_PI_instrument": "Additional confirmed RCA PI instruments",
         "time_bounded_campaign": "Time-bounded RCA experiments",

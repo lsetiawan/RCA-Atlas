@@ -14,8 +14,8 @@ from fastapi.staticfiles import StaticFiles
 from .answering import AnsweringError, GeminiAnswerer
 from .config import Settings
 from .embeddings import BGE384Provider, EmbeddingProvider, checked_embedding
-from .models import (AnswerRequest, AnswerResponse, ContextRequest, ContextResponse, NeighborsRequest, NeighborsResponse,
-                     SearchRequest, SearchResponse, ToolsRequest, ToolsResponse)
+from .models import (AnswerRequest, AnswerResponse, ChunksByIdRequest, ContextRequest, ContextResponse, NeighborsRequest, NeighborsResponse,
+                     PaperLinksRequest, PapersByAuthorRequest, PapersLinkedRequest, PapersNamingRequest, PassagesRequest, SearchRequest, SearchResponse, ToolsRequest, ToolsResponse)
 from .repository import PostgresRepository, Repository
 
 LOGGER = logging.getLogger(__name__)
@@ -79,6 +79,62 @@ def create_app(*, settings: Settings | None = None, repository: Repository | Non
             LOGGER.exception("search failed")
             raise HTTPException(503, "search temporarily unavailable") from None
 
+    @app.post("/v1/passages", response_model=SearchResponse)
+    def passages(body: PassagesRequest, _: None = Depends(authorize)) -> dict[str, Any]:
+        try:
+            vector = checked_embedding(embedder, body.query)
+            return {"query": body.query,
+                    "hits": repo.passages(body.query, vector, paper_keys=body.paper_keys, limit=body.limit)}
+        except HTTPException:
+            raise
+        except Exception:
+            LOGGER.exception("passage lookup failed")
+            raise HTTPException(503, "passages temporarily unavailable") from None
+
+    @app.post("/v1/papers-naming", response_model=SearchResponse)
+    def papers_naming(body: PapersNamingRequest, _: None = Depends(authorize)) -> dict[str, Any]:
+        try:
+            return {"query": " ".join(body.terms), "hits": repo.papers_naming(body.terms, limit=body.limit)}
+        except Exception:
+            LOGGER.exception("papers-naming lookup failed")
+            raise HTTPException(503, "paper lookup temporarily unavailable") from None
+
+    @app.post("/v1/papers-linked", response_model=SearchResponse)
+    def papers_linked(body: PapersLinkedRequest, _: None = Depends(authorize)) -> dict[str, Any]:
+        try:
+            return {"query": " ".join(body.terms), "hits": repo.papers_linked(body.terms, limit=body.limit)}
+        except Exception:
+            LOGGER.exception("papers-linked lookup failed")
+            raise HTTPException(503, "paper lookup temporarily unavailable") from None
+
+    @app.post("/v1/paper-links", response_model=SearchResponse)
+    def paper_links(body: PaperLinksRequest, _: None = Depends(authorize)) -> dict[str, Any]:
+        if not body.terms and not body.paper_ids:
+            raise HTTPException(422, "terms or paper_ids required")
+        try:
+            return {"query": " ".join([*body.terms, *body.paper_ids]),
+                    "hits": repo.paper_links(body.terms, paper_ids=body.paper_ids, predicates=body.predicates,
+                                             rca_only=body.rca_only, limit=body.limit)}
+        except Exception:
+            LOGGER.exception("paper-links lookup failed")
+            raise HTTPException(503, "paper lookup temporarily unavailable") from None
+
+    @app.post("/v1/papers-by-author")
+    def papers_by_author(body: PapersByAuthorRequest, _: None = Depends(authorize)) -> dict[str, Any]:
+        try:
+            return {"papers": repo.papers_by_author(body.surname, year=body.year, limit=body.limit)}
+        except Exception:
+            LOGGER.exception("papers-by-author lookup failed")
+            raise HTTPException(503, "paper lookup temporarily unavailable") from None
+
+    @app.post("/v1/chunks", response_model=SearchResponse)
+    def chunks_by_id(body: ChunksByIdRequest, _: None = Depends(authorize)) -> dict[str, Any]:
+        try:
+            return {"query": " ".join(body.chunk_ids), "hits": repo.chunks_by_id(body.collection_id, body.chunk_ids)}
+        except Exception:
+            LOGGER.exception("chunk lookup failed")
+            raise HTTPException(503, "chunk lookup temporarily unavailable") from None
+
     @app.post("/v1/neighbors", response_model=NeighborsResponse)
     def neighbors(body: NeighborsRequest, _: None = Depends(authorize)) -> dict[str, Any]:
         try:
@@ -112,9 +168,15 @@ def create_app(*, settings: Settings | None = None, repository: Repository | Non
                     seed_nodes.append({"collection_id": key[0], "local_id": key[1]})
                     seen.add(key)
             seed_nodes = seed_nodes[:20]
-            neighbors = repo.neighbors(seed_nodes, hops=body.graph_hops,
-                                       limit=min(100, body.neighbors_per_seed * max(1, len(seed_nodes)))) \
-                if seed_nodes and body.graph_hops else []
+            neighbors = []
+            if seed_nodes and body.graph_hops:
+                # The hits answer the question; neighbours only add context, so a slow graph walk drops them
+                # instead of failing the request.
+                try:
+                    neighbors = repo.neighbors(seed_nodes, hops=body.graph_hops,
+                                               limit=min(100, body.neighbors_per_seed * max(1, len(seed_nodes))))
+                except Exception:
+                    LOGGER.exception("neighbor lookup failed; returning hits without neighbors")
             tool_hints = repo.route_tools(body.query, limit=body.tool_limit) if body.tool_limit else []
             return {"query": body.query, "hits": hits, "neighbors": neighbors, "tool_hints": tool_hints}
         except Exception:

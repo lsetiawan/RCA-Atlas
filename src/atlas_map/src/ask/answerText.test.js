@@ -19,6 +19,8 @@ describe("parseAnswer", () => {
       { t: "text", v: "Two" }, { t: "cite", n: 1 }, { t: "cite", n: 2 }, { t: "text", v: ", a list" }, { t: "cite", n: 1 }, { t: "cite", n: 2 }, { t: "cite", n: 3 },
       { t: "text", v: ", mixed" }, { t: "cite", n: 1 }, { t: "cite", n: 3, to: 5 }, { t: "text", v: "." }]);
     expect(parseAnswer("Past the end [3-6].", known)[0].parts).toEqual([{ t: "text", v: "Past the end [3-6]." }]);
+    // Groq's GPT-OSS writes ranges with U+2011, a non-breaking hyphen.
+    expect(parseAnswer("Layout [1\u20114].", known)[0].parts).toEqual([{ t: "text", v: "Layout" }, { t: "cite", n: 1, to: 4 }, { t: "text", v: "." }]);
   });
   it("paragraphs, bullets (nested), section labels and bold", () => {
     const blocks = parseAnswer("A direct answer.\n\nInstruments and Measurements\n- Bottom pressure [1]\n    - Identity: continuous\n**Seismic record**\nMore **text** here.\n---\nEnd.", known);
@@ -29,5 +31,17 @@ describe("parseAnswer", () => {
   it("text without markers is one plain paragraph per block", () => {
     expect(parseAnswer("There were 71 Axial Seamount earthquakes.", known)).toEqual([{ type: "p", parts: [{ t: "text", v: "There were 71 Axial Seamount earthquakes." }] }]);
     expect(parseAnswer("", known)).toEqual([]);
+  });
+});
+
+describe("parseAnswer: a script in a fenced block", () => {
+  it("keeps it line for line, its bullets and brackets untouched", () => {
+    const text = "ERDDAP is the easiest route [1].\n```python\nimport requests\n\n- not a bullet\n    x = [1]\n```\nAlso: the Gold Copy [2].";
+    const blocks = parseAnswer(text, new Set([1, 2]));
+    expect(blocks.map(b => b.type)).toEqual(["p", "code", "p"]);
+    expect(blocks[1]).toEqual({ type: "code", lang: "python", text: "import requests\n\n- not a bullet\n    x = [1]" });
+  });
+  it("runs an unclosed block to the end", () => {
+    expect(parseAnswer("```\nprint(1)", new Set()).at(-1)).toEqual({ type: "code", lang: "", text: "print(1)" });
   });
 });

@@ -31,6 +31,8 @@ from typing import Any
 DEFAULT_BASE_URL = "https://ec2.qaqc.ooi-rca.net"
 DEFAULT_INDEX_PATH = "QAQC_plots/index.json"
 MAX_INLINE_IMAGE_BYTES = 15 * 1024 * 1024
+# RCA-cabled sites: the RCA's own (RS...) and the Coastal Endurance benthic packages it powers (CE04OSBP off PN1C, CE02SHBP off PN1D).
+RCA_PREFIXES = ("RS", "CE04OSBP", "CE02SHBP")
 REFDES_RE = re.compile(r"\b(?:RS|CE)\d{2}[A-Z0-9]{4}-[A-Z0-9]+-\d{2}-[A-Z0-9]+\b", re.I)
 SITE_RE = re.compile(r"\b(?:RS|CE)\d{2}[A-Z0-9]{4}\b", re.I)
 
@@ -134,7 +136,7 @@ class QAQCToolkit:
         }
         matches = []
         for path in self.get_index():
-            if not include_non_rca and not path.startswith("RS"):
+            if not include_non_rca and not path.startswith(RCA_PREFIXES):
                 continue
             record = self.parse_plot_path(path)
             if not record:
@@ -156,11 +158,24 @@ class QAQCToolkit:
         matches.sort(key=lambda x: (-x["match_score"], x["reference_designator"], x["variable"], x["path"]))
         return {"ok": True, "filters": filters, "total_matches": len(matches), "returned": min(len(matches), limit), "plots": matches[:limit], "catalog_source": self.index_url}
 
+    def plots_for(self, reference_designator: str) -> list[dict]:
+        """Every plot of one instrument (exact designator), uncapped: search_plots caps results at 200 for agent
+        responses, and one ADCP has 735 plots across 17 variables."""
+        out = []
+        for path in self.get_index():
+            if not path.rsplit("/", 1)[-1].startswith(reference_designator + "_"):
+                continue
+            record = self.parse_plot_path(path)
+            if record and record["reference_designator"] == reference_designator:
+                record["url"] = f"{self.base_url}/QAQC_plots/{urllib.parse.quote(path, safe='/')}"
+                out.append(record)
+        return out
+
     def catalog_summary(self, include_non_rca: bool = False) -> dict:
         sites, refs, variables, spans, overlays, ranges = Counter(), Counter(), Counter(), Counter(), Counter(), Counter()
         parsed = 0
         for path in self.get_index():
-            if not include_non_rca and not path.startswith("RS"):
+            if not include_non_rca and not path.startswith(RCA_PREFIXES):
                 continue
             record = self.parse_plot_path(path)
             if not record:
@@ -241,7 +256,7 @@ class QAQCToolkit:
         filtered = []
         for row in rows:
             refdes, note, filename = row.get("reference_designator", ""), row.get("note", ""), row.get("source_file", "")
-            if not include_non_rca and not refdes.startswith("RS"):
+            if not include_non_rca and not refdes.startswith(RCA_PREFIXES):
                 continue
             if query and query.casefold() not in filename.casefold() and query.casefold() not in refdes.casefold() and query.casefold() not in note.casefold():
                 continue

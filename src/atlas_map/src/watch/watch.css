@@ -1,0 +1,28 @@
+:root { --watch-red: #d03b3b; --watch-purple: #a56ee8; --watch-yellow: #e0b13a; --watch-ok: #6f6d66; }
+/* A problem: an italic X in its colour, not a dot. */
+.watch-x { display: inline-block; width: 8px; margin-right: 7px; flex: none; text-align: center; font-style: italic; font-weight: 700;
+  font-size: 12px; line-height: 1; color: var(--watch-red); }
+.watch-x.diverted { color: var(--watch-purple); }
+.watch-x.gaps { color: var(--watch-yellow); }
+.watch-ok { display: inline-block; width: 8px; margin-right: 7px; flex: none; text-align: center; font-size: 11px; line-height: 1; color: var(--good); }
+.watch-key { padding: 10px 12px; min-width: 240px; max-width: 320px; }
+.watch-key .row { display: flex; align-items: center; gap: 0; font-size: 12.5px; padding: 3px 4px; margin: 0 -4px; width: calc(100% + 8px);
+  background: none; border: 0; border-radius: 4px; color: inherit; font: inherit; text-align: left; }
+.watch-key button.row { cursor: pointer; }
+.watch-key button.row:hover:not(:disabled), .watch-key button.row[aria-expanded="true"] { background: var(--surface-2); }
+.watch-key button.row:disabled { cursor: default; opacity: 0.6; }
+.watch-list { list-style: none; margin: 2px 0 6px; padding: 0 0 0 15px; max-height: 260px; overflow-y: auto; }
+.watch-list button { display: block; width: 100%; text-align: left; background: none; border: 0; color: inherit; font: inherit;
+  padding: 3px 4px; border-radius: 4px; cursor: pointer; }
+.watch-list button:hover { background: var(--surface-2); }
+.watch-list .nm { display: block; font-size: 12px; line-height: 1.3; }
+.watch-list .d { display: block; font-size: 11px; color: var(--text-secondary); }
+.watch-key .row b { margin-left: auto; padding-left: 12px; }
+.watch-key .row.muted { color: var(--text-secondary); }
+.watch-key .hint, .watch-line .hint { font-size: 11.5px; color: var(--text-secondary); margin: 6px 0 0; line-height: 1.4; }
+.watch-line p { margin: 4px 0 0; }
+.dock-btn.watch[aria-pressed="true"] { color: var(--surface-0); background: var(--text-primary); }
+/* The Watcher's beam tags (WatchLayer), over the map like the evidence layer's. */
+#atlas-watch { position: fixed; inset: 0; pointer-events: none; z-index: 3; overflow: hidden; }
+#atlas-watch > div { position: absolute; left: 0; top: 0; will-change: transform; transition: opacity 180ms ease; }
+.watch-tag > span { min-width: 9px; text-align: center; }

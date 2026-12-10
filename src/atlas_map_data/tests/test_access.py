@@ -35,6 +35,25 @@ class AccessTest(unittest.TestCase):
         self.assertNotIn("erddap", [r["kind"] for r in routes])
         self.assertIn("ooi_explorer", [r["kind"] for r in routes])
 
+    def test_cabled_scpr_gets_its_hourly_csv(self):
+        routes = access.build_access(rec(refdes="RS03CCAL-MJ03F-09-SCPRAA301"), EXT, PI, {})
+        scpr = next(r for r in routes if r["kind"] == "scpr_hourly")
+        self.assertEqual(scpr["url"], "https://github.com/Axial-Seamount/self-calibrating-pressure/blob/main/"
+                                      "SCPR-data-collection/timeseries/scpr_pressure_hourly.csv")
+        self.assertEqual(scpr["csvUrl"], "https://raw.githubusercontent.com/Axial-Seamount/self-calibrating-pressure/main/"
+                                         "SCPR-data-collection/timeseries/scpr_pressure_hourly.csv")
+        other = access.build_access(rec(refdes="RS03CCAL-MJ03F-05-BOTPTA301"), EXT, PI, {})
+        self.assertNotIn("scpr_hourly", [r["kind"] for r in other])
+
+    def test_cabled_pressure_and_currents_lead_with_earthscope(self):
+        p = access.build_access(rec(refdes="RS01SLBS-MJ01A-06-PRESTA101"), EXT, PI, {})[0]
+        self.assertEqual((p["kind"], p["station"], p["location"], p["product"]), ("earthscope", "HYSB1", "10", "pressure"))
+        self.assertEqual(p["channel"], "UDO,LDO,UK1,LK1")
+        v = access.build_access(rec(refdes="RS03AXBS-MJ03A-12-VEL3DB301"), EXT, PI, {})[0]
+        self.assertEqual((v["station"], v["location"], v["channel"]), ("AXBA1", "20", "LOE,LON,LOZ,LKO"))
+        other = access.build_access(rec(refdes="RS03INT2-MJ03D-12-VEL3DB304"), EXT, PI, {})   # not on EarthScope
+        self.assertNotIn("product", {k for r in other for k in r})
+
     def test_earthscope_station(self):
         r = rec(id="EARTHSCOPE-OO-AXCC1")
         self.assertEqual(access.earthscope_station(r), ("OO", "AXCC1"))
@@ -49,6 +68,21 @@ class AccessTest(unittest.TestCase):
         routes = access.build_access(rec(id="EARTHSCOPE-OO-AXCC1"), EXT, PI, {"OO.AXCC1": "BHZ"})
         es = [x for x in routes if x["kind"] == "earthscope"][0]
         self.assertEqual((es["channel"], es["channelSource"]), ("BHZ", "station metadata"))
+
+    def test_closed_station_gets_metadata_not_a_live_waveform(self):
+        ext = {**EXT, "earthscope": {"AXCC1": {"lat": 45.95, "lon": -130.01, "channels": ["HHZ"]}}}
+        routes = access.build_access(rec(id="EARTHSCOPE-OO-AXCC2"), ext, PI, {})
+        self.assertNotIn("earthscope", [r["kind"] for r in routes])
+        meta = [r for r in routes if r["kind"] == "documentation"][0]
+        self.assertIn("sta=AXCC2", meta["url"])
+        self.assertIn("closed", meta["label"])
+
+    def test_seismometer_gets_its_obs_qaqc_plots(self):
+        ext = {**EXT, "qaqc": {"RS03CCAL-MJ03F-06-OBSBBA301"}}
+        q = [x for x in access.build_access(rec(id="EARTHSCOPE-OO-AXCC1"), ext, PI, {}) if x["kind"] == "qaqc"]
+        self.assertEqual([x["refdes"] for x in q], ["RS03CCAL-MJ03F-06-OBSBBA301"])
+        self.assertNotIn("qaqc", [x["kind"] for x in access.build_access(rec(id="EARTHSCOPE-OO-AXCC1"), EXT, PI, {})])
+        self.assertEqual(len(set(access.OBS_REFDES.values())), len(access.OBS_REFDES))   # one OBS per station
 
     def test_earthscope_channel_from_inventory(self):
         ext = {**EXT, "earthscope": {"AXAS1": {"lat": 45.93, "lon": -130.01, "channels": ["EHE", "EHZ", "LHZ"]}}}
@@ -69,6 +103,21 @@ class AccessTest(unittest.TestCase):
         self.assertEqual([x for x in access.build_access(planned, ext, PI, {}) if x["kind"] == "earthscope"], [])
         broadband = rec(refdes="RS03CCAL-MJ03F-06-HYDBBA305", lat=45.9547, lon=-130.0090)
         self.assertEqual([x for x in access.build_access(broadband, ext, PI, {}) if x["kind"] == "earthscope"], [])
+
+    def test_planned_coszo_sensor_points_to_earthscope(self):
+        planned = rec(id="COSZO-OO-CZMID-APG", refdes="PN01B-MJ01E-APG", status="PLANNED", sources=["https://coszo.org/coszo-instruments.html"])
+        routes = access.build_access(planned, EXT, PI, {})
+        self.assertEqual([r["kind"] for r in routes], ["planned"])
+        self.assertEqual(routes[0]["how"], "All data streams will be available to download through EarthScope once all systems are operational.")
+        self.assertIn("net=OO&sta=CZMID", routes[0]["url"])
+
+    def test_bottom_pressure_recorder_site_gets_its_ascpr_visits(self):
+        routes = access.build_access(rec(id="COSZO-BPR-O3"), EXT, PI, {})
+        self.assertEqual([r["kind"] for r in routes], ["ucsd_ascpr"])
+        self.assertEqual([f["url"].rsplit("/", 2)[1] for f in routes[0]["files"]], ["_30_1.csv", "_48_1.csv"])
+        self.assertEqual([f["start"][:10] for f in routes[0]["files"]], ["2016-06-06", "2017-09-05"])
+        self.assertTrue(routes[0]["url"].startswith("https://library.ucsd.edu/"))
+        self.assertEqual(access.build_access(rec(id="COSZO-BPR-O9"), EXT, PI, {}), [])
 
     def test_pi_portal_endpoints(self):
         routes = access.build_access(rec(instrumentId="INSTRUMENT-pi"), EXT, PI, {})

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { test } from "node:test";
-import { answerPrompt, axialDayWindow, evidencePackage, eventsInWindow, excerpt, parseHypo71Events, publicHit, sourceKey } from "../src/helpers.js";
+import { paperKey, assetChunkIds, dataAccessSites, dataAccessInstruments, typeOnlyInstruments, isOrientationQuestion, isOrientationIssueQuestion, placeStations, orientationForStations, isDataAccessQuestion, distinctiveWords, isAssetQuestion, questionCodes, askedPlace, isPaperUsageQuestion, instrumentSearch, instrumentCodes, typeInventory, statusSearch, askedType, liveTargetOf, isStatusQuestion, refdesOf, liveStatusHit, locatedUntil, magnitudeFloor, isDasOverview, DAS_EXPERIMENTS, answerPrompt, axialDayWindow, evidencePackage, eventsInWindow, excerpt, isInstrumentInventoryQuestion, namedDas, parseHypo71Events, publicHit, searchText, sourceKey, sourceKind, fullTextFor, paperKeys, withPlaces, withRouteCitations, questionParts, interleave, taskRecipeIds, codeModeAnswer, withTestedScript, withoutOffRouteAccess, isAxialRecord, isCoszoRecord, isMarginQuestion, offMargin, marginAssets } from "../src/helpers.js";
 
 const hypo71 = await readFile(new URL("./fixtures/hypo71_20260923.dat", import.meta.url), "utf8");
 
@@ -55,9 +55,10 @@ test("the answer prompt asks for bracketed source numbers after claims, and noth
   assert.match(prompt, /Question: What measures inflation\?/);
 });
 
-test("the compact prompt keeps its word limit and names the product", () => {
+test("the compact prompt keeps a word limit, lists every route, and names the product", () => {
   const prompt = answerPrompt({ question: "How do I get the DAS data?", evidence: "e", sources: [], mode: "compact", product: "multidas" });
-  assert.match(prompt, /under 120 words/);
+  assert.match(prompt, /under 230 words/);
+  assert.match(prompt, /Include every numbered download source; never drop one/);
   assert.match(prompt, /specifically named multidas/);
   assert.match(prompt, /\[n\]/);
 });
@@ -65,6 +66,7 @@ test("the compact prompt keeps its word limit and names the product", () => {
 test("the Axial count answer carries its events and keeps the count", async (t) => {
   const { default: worker } = await import("../src/index.js");
   t.mock.method(globalThis, "fetch", async (url) => {
+    if (String(url) === "http://axial.ocean.washington.edu") return new Response("with locations up to 24-Sep-2026 21:00:00 UTC");
     assert.equal(String(url), "http://axial.ocean.washington.edu/hypo71/hypo71_20260923.dat");
     return new Response(hypo71, { status: 200 });
   });
@@ -88,6 +90,26 @@ test("evidence headers number sources that share an id by their URL", () => {
     { chunk_id: "C-3", title: "Guide", text: "c", citations: [{ url: null }] },
   ], numbers);
   assert.equal(text, "DAS25 | sources: [1]\na\n\nDAS24 | sources: [2]\nb\n\nGuide | sources: [3]\nc");
+});
+
+test("evidence headers mark papers and websites, and the prompt prefers the paper where they disagree", () => {
+  assert.equal(sourceKind({ collection_id: "literature" }), "scientific literature");
+  assert.equal(sourceKind({ collection_id: "arcada", metadata: { source_row_type: "paper" } }), "scientific literature");
+  assert.equal(sourceKind({ collection_id: "websites" }), "website");
+  assert.equal(sourceKind({ collection_id: "instruments" }), null);
+  // A literature link's passage is its paper's, though the paper has no DOI (a thesis at its OpenAlex page).
+  const link = { collection_id: "literature_links", chunk_id: "LINK-1", citations: [{ source_id: "RCA-LIT-100", url: "https://openalex.org/W1" }] };
+  assert.equal(sourceKind(link), "scientific literature");
+  assert.ok(paperKey(link));
+  const numbers = new Map([[sourceKey("L", ""), 1], [sourceKey("W", ""), 2], [sourceKey("I", ""), 3]]);
+  const text = evidencePackage([
+    { chunk_id: "L", collection_id: "literature", title: "Stacked sills", text: "300–450 m", citations: [{ source_id: "L" }] },
+    { chunk_id: "W", collection_id: "websites", title: "Roots of Axial", text: "400-500 m", citations: [{ source_id: "W" }] },
+    { chunk_id: "I", collection_id: "instruments", title: "BOTPT", text: "x", citations: [{ source_id: "I" }] },
+  ], numbers);
+  assert.equal(text, "Stacked sills (scientific literature) | sources: [1]\n300–450 m\n\nRoots of Axial (website) | sources: [2]\n400-500 m\n\nBOTPT | sources: [3]\nx");
+  assert.match(answerPrompt({ question: "q", evidence: text, sources: [], mode: "research" }), /disagree about a fact or number, give the scientific literature's value/);
+  assert.match(answerPrompt({ question: "q", evidence: text, sources: [], mode: "research" }), /do not substitute a related finding/);
 });
 
 const day24 = await readFile(new URL("./fixtures/hypo71_20260924.dat", import.meta.url), "utf8");
@@ -120,10 +142,1138 @@ test("yesterday and explicit dates are the asker's days too; other questions are
   assert.equal(axialDayWindow("What instruments are at Axial?", { now: evening }), null);
 });
 
+test("a named day may separate a written month from its numbers with hyphens, slashes or dots", () => {
+  const now = new Date("2026-11-15T22:45:00Z");
+  for (const q of ["how many earthquakes at axial on 11-Nov-2026", "How many earthquakes at Axial on 11-nov-2026?",
+    "how many earthquakes at axial on Nov-11-2026", "how many earthquakes at axial on 2026-Nov-11", "earthquakes at Axial, count 11/Nov/2026",
+    "how many earthquakes at axial on 11.Nov.2026", "how many earthquakes at axial on 11 Nov 2026", "how many earthquakes at axial on November 11, 2026",
+    "how many earthquakes at axial on 11-Nov", "how many earthquakes at axial on 2026-11-11", "how many earthquakes at axial on 11/11/2026"]) {
+    assert.equal(axialDayWindow(q, { now })?.day, "2026-11-11", q);
+  }
+  assert.equal(axialDayWindow("how many earthquakes at axial on 31-Nov-2026", { now }), null);   // no such day
+});
+
 test("events in the window: the Seattle day so far counts rows from both files and no others", () => {
   const w = axialDayWindow("How many earthquakes at Axial today?", { tz: "America/Los_Angeles", now: evening });
   const events = eventsInWindow([[day24, "20260924"], [day25, "20260925"]], w);
   assert.equal(events.length, 65);
   assert.ok(events.every(e => e.time >= "2026-09-24T07:00:00Z" && e.time < "2026-09-25T07:00:00Z"));
   assert.ok(events[0].time < events[events.length - 1].time);
+});
+
+test("inventory questions name an instrument type or a generic word, with a place", () => {
+  for (const q of ["what seismometers are available at axial seamount", "Which hydrophones are at the ASHES vent field?",
+    "what sensors are at the southern hydrate ridge site", "list the instruments deployed at the Oregon Shelf",
+    "which seismic stations are in the caldera"]) assert.equal(isInstrumentInventoryQuestion(q), true, q);
+  for (const q of ["what is axial seamount?", "how do seismometers work?", "when did axial seamount last erupt?",
+    "what instruments does COSZO use?"]) assert.equal(isInstrumentInventoryQuestion(q), false, q);
+});
+
+test("a PI portal record's download routes become sources: DAS routes as their dataset, other routes each under its own name", () => {
+  const hit = {
+    chunk_id: "PI-CHUNK-1",
+    text: "Data for 2021 RCA Distributed Acoustic and Temperature Sensing experiment are available to download from OptaSense north cable receive fiber (http://piweb.ooirsn.uw.edu/das/data/Optasense/NorthCable/ReceiveFiber/); Silixa DAS (http://piweb.ooirsn.uw.edu/das/data/Silixa/DAS/); Silixa DTS (http://piweb.ooirsn.uw.edu/das/data/Silixa/DTS/). Physical site: RCA north and south backbone cables. Official OOI context: https://oceanobservatories.org/pi-instrument/x/",
+    citations: [{ source_id: "SRC-1", title: "Shared RCA and COSZO Instruments corpus", url: "http://piweb.ooirsn.uw.edu/das/data/Optasense/NorthCable/ReceiveFiber/" }],
+  };
+  const out = withRouteCitations(hit);
+  // The 2021 dataset's sub-folders are one dataset with one link: its parent folder.
+  assert.deepEqual(out.citations.map((c) => [c.source_id, c.title, c.url]), [
+    ["SRC-1", "2021 conventional DAS (OptaSense and Silixa)", "http://piweb.ooirsn.uw.edu/das/data/"],
+  ]);
+  const covis = withRouteCitations({ chunk_id: "C", citations: [{ source_id: "S", title: "Shared RCA and COSZO Instruments corpus", url: "http://piweb.ooirsn.uw.edu/covis/data/COVIS/" }],
+    text: "Data for COVIS are available to download from COVIS raw survey archives (http://piweb.ooirsn.uw.edu/covis/data/COVIS/); COVIS browse products (http://piweb.ooirsn.uw.edu/covis/data/BROWSE/). Physical site: ASHES." });
+  assert.deepEqual(covis.citations.map((c) => c.title), ["COVIS raw survey archives", "COVIS browse products"]);
+  // Other hits pass through untouched.
+  const paper = { chunk_id: "P", text: "DAS denoising without clean data", citations: [{ source_id: "D", url: "https://doi.org/x" }] };
+  assert.equal(withRouteCitations(paper), paper);
+});
+
+test("a download question puts every routing record in front of the model, even ranked last by retrieval", async (t) => {
+  const { default: worker } = await import("../src/index.js");
+  const paper = (i) => ({ chunk_id: `P${i}`, collection_id: "arcada", title: `DAS paper ${i}`, text: "Distributed acoustic sensing (DAS) on the Regional Cabled Array: methods.",
+    citations: [{ source_id: `P${i}`, title: `DAS paper ${i}`, url: `https://doi.org/${i}` }] });
+  const routing = { chunk_id: "R21", collection_id: "pi_portal", title: "2021 RCA DAS experiment data availability and routing",
+    text: "Data for the 2021 RCA Distributed Acoustic and Temperature Sensing experiment (DAS) are available to download from Silixa DAS (http://piweb.ooirsn.uw.edu/das/data/Silixa/DAS/); Silixa DTS (http://piweb.ooirsn.uw.edu/das/data/Silixa/DTS/). Physical site: RCA north and south backbone cables.",
+    citations: [{ source_id: "PI", title: "Shared RCA and COSZO Instruments corpus", url: "http://piweb.ooirsn.uw.edu/das/data/Silixa/DAS/" }] };
+  let prompt = "";
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    const covis = { chunk_id: "RC", collection_id: "pi_portal", title: "COVIS data availability and routing",
+      text: "Data for COVIS are available to download from COVIS raw survey archives (http://piweb.ooirsn.uw.edu/covis/data/COVIS/). Physical site: ASHES.",
+      citations: [{ source_id: "PI", title: "Shared RCA and COSZO Instruments corpus", url: "http://piweb.ooirsn.uw.edu/covis/data/COVIS/" }] };
+    if (String(url).endsWith("/v1/context")) return Response.json({ hits: [covis, ...Array.from({ length: 9 }, (_, i) => paper(i)), routing], neighbors: [], tool_hints: [] });
+    prompt = JSON.parse(init.body).contents[0].parts[0].text;
+    return Response.json({ candidates: [{ content: { parts: [{ text: "2021 experiment\n- Silixa DAS [1]\n- Silixa DTS [2]" }] } }] });
+  });
+  const res = await worker.fetch(new Request("https://w.example/v1/answer", {
+    method: "POST", headers: { origin: "https://coszo.org", "content-type": "application/json" },
+    body: JSON.stringify({ query: "How do I get the DAS data?" }),
+  }), { ATLAS_API_KEY: "k", ATLAS_API_ORIGIN: "https://api.example", GEMINI_API_KEY: "g" });
+  const data = await res.json();
+  assert.equal(res.status, 200);
+  assert.match(prompt, /Silixa DTS \(http:\/\/piweb\.ooirsn\.uw\.edu\/das\/data\/Silixa\/DTS\/\)/);
+  assert.match(prompt, /\[\d+\] 2021 conventional DAS \(OptaSense and Silixa\)/);   // the dataset is one numbered source
+  assert.deepEqual(data.answer_citations.filter((c) => c.url.includes("/das/data/")).map((c) => [c.title, c.url]),
+    [["2021 conventional DAS (OptaSense and Silixa)", "http://piweb.ooirsn.uw.edu/das/data/"]]);
+  assert.doesNotMatch(prompt, /COVIS/);   // another instrument's downloads stay out of a DAS answer
+  assert.ok(!data.answer_citations.some((c) => c.url.includes("/covis/")));
+});
+
+test("DAS experiments are recognised by the map's labels, their years, and their interrogators", () => {
+  const key = (q) => namedDas(q)?.key ?? null;
+  assert.equal(key("where can i download DAS21 data"), "das21");
+  assert.equal(key("where can i download DAS data from 2021"), "das21");
+  assert.equal(key("Silixa DTS files?"), "das21");
+  assert.equal(key("where can I get DAS24 data"), "das24");
+  assert.equal(key("RAPID DAS download"), "das24");
+  assert.equal(key("2025 DAS data"), "das25");
+  assert.equal(key("DAS-25 routes"), "das25");
+  assert.equal(key("MultiDAS 2025 files"), "multidas");   // a route before its experiment
+  assert.equal(key("where is the OptoDAS data"), "optodas");
+  assert.equal(key("what das data is available for download"), null);   // all experiments, not one
+  assert.match(namedDas("DAS21").search, /2021 RCA Distributed Acoustic and Temperature Sensing experiment/);
+  assert.ok(namedDas("DAS21").record.test("Data for 2021 RCA Distributed Acoustic and Temperature Sensing experiment are available"));
+});
+
+test("a DAS experiment named by the map's label (DAS21) reaches the model, cited as its one dataset", async (t) => {
+  const { default: worker } = await import("../src/index.js");
+  const paper = (i) => ({ chunk_id: `A${i}`, collection_id: "arcada", title: `RCA Distributed Acoustic Sensing paper ${i}`, text: "The Regional Cabled Array DAS deployment.",
+    citations: [{ source_id: `A${i}`, title: `paper ${i}`, url: `https://doi.org/${i}` }] });
+  const r21 = { chunk_id: "R21", collection_id: "pi_portal", title: "2021 RCA Distributed Acoustic and Temperature Sensing experiment data availability and routing",
+    text: "Data for 2021 RCA Distributed Acoustic and Temperature Sensing experiment are available to download from OptaSense south cable receive fiber (http://piweb.ooirsn.uw.edu/das/data/Optasense/SouthCable/ReceiveFiber/); Silixa DTS (http://piweb.ooirsn.uw.edu/das/data/Silixa/DTS/). Physical site: RCA north and south backbone cables.",
+    citations: [{ source_id: "PI", title: "Shared RCA and COSZO Instruments corpus", url: "http://piweb.ooirsn.uw.edu/das/data/Optasense/SouthCable/ReceiveFiber/" }] };
+  const r25 = { ...r21, chunk_id: "R25", title: "2025–2026 RCA Distributed Acoustic Sensing experiment data availability and routing",
+    text: "Data for 2025–2026 RCA Distributed Acoustic Sensing experiment are available to download from DAS25 MultiDAS (http://piweb.ooirsn.uw.edu/das25/data/MultiDAS/). Physical site: RCA.",
+    citations: [{ source_id: "PI", title: "Shared RCA and COSZO Instruments corpus", url: "http://piweb.ooirsn.uw.edu/das25/data/MultiDAS/" }] };
+  let query = "", prompt = "";
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    if (String(url).endsWith("/v1/context")) { query = JSON.parse(init.body).query; return Response.json({ hits: [r21, r25, ...Array.from({ length: 8 }, (_, i) => paper(i))], neighbors: [], tool_hints: [] }); }
+    prompt = JSON.parse(init.body).contents[0].parts[0].text;
+    return Response.json({ candidates: [{ content: { parts: [{ text: "2021\n- OptaSense south cable receive fiber [1]\n- Silixa DTS [2]" }] } }] });
+  });
+  const res = await worker.fetch(new Request("https://w.example/v1/answer", {
+    method: "POST", headers: { origin: "https://coszo.org", "content-type": "application/json" },
+    body: JSON.stringify({ query: "where can i download DAS21 data" }),
+  }), { ATLAS_API_KEY: "k", ATLAS_API_ORIGIN: "https://api.example", GEMINI_API_KEY: "g" });
+  const data = await res.json();
+  assert.match(query, /2021 RCA Distributed Acoustic and Temperature Sensing experiment/);   // the search names it as the corpus does
+  assert.match(prompt, /Silixa DTS \(http/);
+  assert.match(prompt, /named DAS21, the 2021 conventional DAS experiment/);
+  assert.doesNotMatch(prompt, /MultiDAS/);   // the named experiment only
+  assert.deepEqual(data.answer_citations.map((c) => c.title), ["2021 conventional DAS (OptaSense and Silixa)"]);
+});
+
+test("shorthand and DAS labels are searched with the corpus's own words", () => {
+  assert.match(searchText("which paper showcased the dv/v for cascadia subduction zone"), /seismic velocity change .*ambient seismic noise interferometry/);
+  assert.match(searchText("δv/v at Slope Base"), /seismic velocity change/);
+  assert.match(searchText("dv / v trends"), /seismic velocity change/);
+  assert.match(searchText("where can i download DAS21 data"), /2021 RCA Distributed Acoustic and Temperature Sensing experiment/);
+  assert.equal(searchText("what is axial seamount"), "what is axial seamount");
+  assert.equal(searchText("the dvd archive"), "the dvd archive");
+  assert.match(searchText("how deep is the AMC at axial"), /axial magma chamber/);
+  assert.match(searchText("what instruments are at OSB"), /Oregon Slope Base/);
+  assert.match(searchText("which study used CI OBS data"), /Cascadia Initiative .*ocean bottom seismometer|ocean bottom seismometer .*Cascadia Initiative/);
+  assert.equal(searchText("the ci of the estimate"), "the ci of the estimate");   // lower-case ci is not the Cascadia Initiative
+  assert.match(searchText("VLFEs offshore"), /very low frequency earthquakes/);
+  assert.equal(searchText("which paper used DAS for seismic ocean thermometry"), "which paper used distributed acoustic sensing for seismic ocean thermometry");
+  assert.equal(searchText("How do I get the DAS data?"), "How do I get the DAS data?");   // its download records match "DAS" itself
+});
+
+test("one long paper does not crowd out the others: at most two of its sections reach the model", async (t) => {
+  const { default: worker } = await import("../src/index.js");
+  const section = (title, i) => ({ chunk_id: `${title}-${i}`, collection_id: "arcada", title, text: `Distributed acoustic sensing on the Regional Cabled Array, part ${i}.`,
+    citations: [{ source_id: title, title, url: `https://doi.org/${encodeURIComponent(title)}` }] });
+  const hits = [...[1, 2, 3, 4, 5].map((i) => section("DAS-N2N denoising", i)), section("Seismic ocean thermometry with DAS", 1), section("DAS early warning", 1)];
+  let prompt = "";
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    if (String(url).endsWith("/v1/context")) return Response.json({ hits, neighbors: [], tool_hints: [] });
+    prompt = JSON.parse(init.body).contents[0].parts[0].text;
+    return Response.json({ candidates: [{ content: { parts: [{ text: "Thermometry [2]." }] } }] });
+  });
+  await worker.fetch(new Request("https://w.example/v1/answer", {
+    method: "POST", headers: { origin: "https://coszo.org", "content-type": "application/json" },
+    body: JSON.stringify({ query: "which paper used DAS for seismic ocean thermometry" }),
+  }), { ATLAS_API_KEY: "k", ATLAS_API_ORIGIN: "https://api.example", GEMINI_API_KEY: "g" });
+  assert.equal((prompt.match(/^DAS-N2N denoising/gm) || []).length, 2);
+  assert.match(prompt, /^Seismic ocean thermometry with DAS/m);
+  assert.match(prompt, /^DAS early warning/m);
+});
+
+test("full text joins only papers already in the evidence, four passages a paper, eight in all, and is never excerpted", () => {
+  const paper = (doi, n, collection = "literature_fulltext") => ({ chunk_id: `${doi}-${n}`, collection_id: collection, title: doi, text: `p${n}`,
+    citations: [{ source_id: `REF-${doi}`, url: `https://doi.org/${doi}` }] });
+  const evidence = [paper("10.1/a", 0, "literature"), { chunk_id: "W", collection_id: "websites", title: "W", citations: [{ source_id: "W", url: "https://x" }] },
+    paper("10.1/b", 0, "arcada")];
+  const passages = [paper("10.1/a", 1), paper("10.1/c", 1), paper("10.1/a", 2), paper("10.1/a", 3), paper("10.1/a", 4),
+    paper("10.1/a", 5), paper("10.1/b", 1), paper("10.1/b", 2), paper("10.1/b", 3)];
+  assert.deepEqual(fullTextFor(evidence, passages).map((p) => p.chunk_id), ["10.1/a-1", "10.1/a-2", "10.1/a-3", "10.1/a-4", "10.1/b-1", "10.1/b-2", "10.1/b-3"]);
+  // A passage that mostly repeats the evidence (a first page restating the abstract) is skipped.
+  const abstract = "seafloor pressure gauges monitor vertical deformation with time but inherent instrumental drift complicates and biases geodetic interpretation";
+  const withAbstract = [{ ...evidence[0], text: abstract }];
+  const page1 = { ...paper("10.1/a", 1), text: `Key points. ${abstract}. Introduction follows.` };
+  assert.deepEqual(fullTextFor(withAbstract, [page1, paper("10.1/a", 2)]).map((p) => p.chunk_id), ["10.1/a-2"]);
+  // A passage the search marks as layer counts whatever its collection (RCA Information's papers beyond their first chunk).
+  assert.deepEqual(fullTextFor(evidence, [{ ...paper("10.1/b", 9, "arcada"), layer: true }]).map((p) => p.chunk_id), ["10.1/b-9"]);
+  assert.deepEqual(fullTextFor(evidence, [paper("10.1/b", 9, "arcada")]), []);
+  assert.deepEqual(paperKeys(evidence), ["10.1/a", "REF-10.1/a", "10.1/b", "REF-10.1/b"]);
+  const placed = withPlaces(evidence, [{ ...paper("10.1/a", 1), metadata: { places: ["Oregon Slope Base"] } }]);
+  assert.deepEqual(placed[0].metadata.places, ["Oregon Slope Base"]);
+  assert.equal(placed[1].metadata, undefined);            // the website hit is left alone
+  assert.deepEqual(fullTextFor([evidence[1]], passages), []);                   // no paper in the evidence, no full text
+  assert.equal(sourceKey("REF-a", "https://doi.org/10.1/A"), sourceKey("ARCADA-PAPER-1", "http://doi.org/10.1/a"));
+  assert.equal(publicHit(passages[0]).excerpt, "");
+  assert.equal(publicHit(evidence[0]).excerpt, "");
+  const numbers = new Map([[sourceKey("REF-10.1/a", "https://doi.org/10.1/a"), 1]]);
+  assert.equal(evidencePackage([evidence[0], passages[0]], numbers),
+    "10.1/a (scientific literature) | sources: [1]\np0\n\n10.1/a (scientific literature, full text) | sources: [1]\np1");
+});
+
+test("the Worker asks the paper's passages, and places the paper", async (t) => {
+  const { default: worker } = await import("../src/index.js");
+  const text = "Acoustic water column surveys were conducted using the hull-mounted Kongsberg EM302 multibeam echosounder operating around a center frequency of 30 kHz with 288 beams per swath.";
+  const abstract = { chunk_id: "LIT-1", collection_id: "literature", title: "Bubble plumes above Southern Hydrate Ridge", text: "Time-series acoustic images of methane bubble plumes.",
+    citations: [{ source_id: "COSZO-REF-145", title: "Bubble plumes", url: "https://doi.org/10.1002/2016gc006250" }] };
+  const passage = { chunk_id: "FT-1", collection_id: "literature_fulltext", title: abstract.title, text,
+    citations: abstract.citations, metadata: { node_local_id: "FT-1", places: ["Southern Hydrate Ridge"] } };
+  const calls = [];
+  const answer = "Surveys were conducted using the hull-mounted Kongsberg EM302 multibeam echosounder operating around a center frequency of 30 kHz [1].";
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    const u = String(url); calls.push(u);
+    if (u.endsWith("/v1/context")) return Response.json({ hits: [abstract], neighbors: [], tool_hints: [] });
+    if (u.endsWith("/v1/passages")) {
+      assert.deepEqual(JSON.parse(init.body).paper_keys, ["10.1002/2016gc006250", "COSZO-REF-145"]);
+      return Response.json({ hits: [passage] });
+    }
+    return Response.json({ candidates: [{ content: { parts: [{ text: answer }] } }] });
+  });
+  const res = await worker.fetch(new Request("https://w.example/v1/answer", {
+    method: "POST", headers: { origin: "https://coszo.org", "content-type": "application/json" },
+    body: JSON.stringify({ query: "which multibeam echosounder mapped bubble plumes above southern hydrate ridge" }),
+  }), { ATLAS_API_KEY: "k", ATLAS_API_ORIGIN: "https://api.example", GEMINI_API_KEY: "g" });
+  const data = await res.json();
+  assert.equal(data.answer, answer);                                                     // a cited answer may use the paper's words
+  assert.equal(calls.filter((u) => u.includes("generativelanguage")).length, 1);
+  assert.deepEqual(data.hits[0].metadata.places, ["Southern Hydrate Ridge"]);
+  assert.equal(data.hits[0].excerpt, "");
+  assert.ok(!JSON.stringify(data).includes("288 beams per swath"));                       // no passage text reaches the reader
+  assert.equal(data.answer_citations.length, 1);                                         // abstract and passage: one source
+});
+
+test("a two-part question is searched part by part, and a summary's DOI brings in its paper", () => {
+  assert.deepEqual(questionParts("How fast did the dike propagate during the 2015 eruption, and how many earthquakes were relocated before it?"),
+    ["How fast did the dike propagate during the 2015 eruption", "how many earthquakes were relocated before it"]);
+  assert.deepEqual(questionParts("What is the BOTPT and where is it?"), ["What is the BOTPT and where is it?"]);
+  const a = [{ chunk_id: "1" }, { chunk_id: "2" }, { chunk_id: "3" }], b = [{ chunk_id: "9" }, { chunk_id: "2" }];
+  assert.deepEqual(interleave([a, b]).map((h) => h.chunk_id), ["1", "9", "2", "3"]);
+  const site = { chunk_id: "W", collection_id: "websites", title: "Pythias Oasis", text: "Adapted by OOI from Philip, et al., 2023, doi: 10.1126/sciadv.add6688.",
+    citations: [{ source_id: "W", url: "https://oceanobservatories.org/x" }] };
+  assert.deepEqual(paperKeys([site]), ["10.1126/sciadv.add6688"]);
+  const passage = { chunk_id: "P1", collection_id: "literature_fulltext", title: "Fluid sources", text: "flow sustained for about 1500 years",
+    citations: [{ source_id: "COSZO-REF-143", url: "https://doi.org/10.1126/sciadv.add6688" }] };
+  assert.deepEqual(fullTextFor([site], [passage]).map((p) => p.chunk_id), ["P1"]);
+});
+
+test("long main evidence leaves the full-text passages their own room", () => {
+  const main = Array.from({ length: 12 }, (_, i) => ({ chunk_id: `W${i}`, collection_id: "websites", title: `Page ${i}`, text: "w ".repeat(1500) }));
+  const passage = { chunk_id: "P", collection_id: "literature_fulltext", title: "Paper", text: "the stated fact" };
+  const evidence = evidencePackage([...main, passage], new Map());
+  assert.ok(evidence.endsWith("Paper (scientific literature, full text)\nthe stated fact"));
+  assert.ok(evidence.length < 12_000 + 200);                                            // with passages, 12,000 of main evidence
+  assert.ok(evidencePackage(main, new Map()).length > 17_000);                           // without, 18,000
+});
+
+test("a question about the DAS experiments in general is given each experiment's record", async (t) => {
+  assert.ok(isDasOverview("what DAS experiments were done here"));
+  assert.ok(!isDasOverview("what did the 2021 DAS experiment record"));                   // names one
+  assert.ok(!isDasOverview("How does DAS detect whales?"));
+  assert.ok(!isDasOverview("From the 4-day OOI ocean-bottom DAS experiment, how many oceanic earthquakes per year could the DAS detect?"));
+  assert.ok(isDasOverview("Which DAS datasets are available?"));
+  assert.deepEqual(DAS_EXPERIMENTS.map((e) => e.key), ["das21", "das24", "das25"]);
+  const { default: worker } = await import("../src/index.js");
+  const record = (year) => ({ chunk_id: `PI-${year}`, collection_id: "pi_portal", title: `${year} RCA Distributed Acoustic Sensing experiment data availability and routing`,
+    text: `${year} RCA Distributed Acoustic Sensing experiment`, citations: [{ source_id: `PI-${year}`, url: `http://piweb.ooirsn.uw.edu/${year}/` }] });
+  const searched = [];
+  let prompt = "";
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    const u = String(url);
+    if (u.endsWith("/v1/context")) return Response.json({ hits: [{ chunk_id: "W", collection_id: "websites", title: "DAS on the RCA", text: "DAS page" }], neighbors: [], tool_hints: [] });
+    if (u.endsWith("/v1/search")) {
+      const query = JSON.parse(init.body).query; searched.push(query);
+      return Response.json({ hits: [record(query.startsWith("2021") ? "2021" : query.startsWith("2024") ? "2024" : "2025–2026")] });
+    }
+    if (u.endsWith("/v1/passages")) throw new Error("an overview asks no full text");
+    prompt = JSON.parse(init.body).contents[0].parts[0].text;
+    return Response.json({ candidates: [{ content: { parts: [{ text: "Three [1, 2, 3]." }] } }] });
+  });
+  const res = await worker.fetch(new Request("https://w.example/v1/answer", {
+    method: "POST", headers: { origin: "https://coszo.org", "content-type": "application/json" },
+    body: JSON.stringify({ query: "what DAS experiments were done here" }),
+  }), { ATLAS_API_KEY: "k", ATLAS_API_ORIGIN: "https://api.example", GEMINI_API_KEY: "g" });
+  assert.equal(res.status, 200);
+  assert.equal(searched.length, 3);
+  for (const year of ["2021", "2024", "2025–2026"]) assert.ok(prompt.includes(`${year} RCA Distributed Acoustic Sensing experiment data availability`));
+});
+
+test("an overview of the DAS experiments counts the 2025–26 datasets as one experiment", () => {
+  const prompt = answerPrompt({ question: "what DAS experiments were done here", evidence: "e", sources: [], mode: "research" });
+  assert.match(prompt, /DAS21, the 2021[\s\S]*DAS24, the 2024[\s\S]*DAS25, the 2025–2026[\s\S]*not an experiment of its own/);
+  assert.doesNotMatch(answerPrompt({ question: "How does DAS detect whales?", evidence: "e", sources: [], mode: "research" }), /DAS experiments are/);
+});
+
+test("an Axial count understands a day as people write it", () => {
+  const now = new Date("2026-10-22T18:00:00Z");
+  for (const q of ["how many earthquakes occurs at axial seamount on October 1sr 2026", "How many earthquakes at Axial on Oct 1?",
+    "number of earthquakes at Axial on 1 October 2026", "how many earthquakes at axial on 10/1/2026", "Count earthquakes at Axial on 2026-10-01"]) {
+    assert.equal(axialDayWindow(q, { now }).day, "2026-10-01", q);
+  }
+  assert.equal(axialDayWindow("How many earthquakes at Axial on Nov 3?", { now }).day, "2025-11-03");   // the latest Nov 3 so far
+  assert.equal(axialDayWindow("How many earthquakes at Axial on February 30 2026?", { now }), null);
+  assert.equal(axialDayWindow("How many earthquakes at Axial since 2015?", { now }), null);
+  assert.ok(axialDayWindow("How many earthquakes at Axial on December 1 2026?", { now }).future);
+});
+
+test("an Axial count says when the catalog has not located the day yet, or only part of it, and applies a magnitude floor", async (t) => {
+  assert.equal(locatedUntil("Catalog last updated at 22-Oct-2026 22:32:06 UTC with locations up to 08-Oct-2026 11:00:00 UTC").toISOString(), "2026-10-08T11:00:00.000Z");
+  assert.equal(locatedUntil("no such line"), null);
+  assert.deepEqual(magnitudeFloor("How many earthquakes above magnitude 2 at Axial yesterday?"), { value: 2, inclusive: false });
+  assert.deepEqual(magnitudeFloor("Axial earthquakes M2.5+ on 2026-09-23"), { value: 2.5, inclusive: true });
+  assert.equal(magnitudeFloor("How many earthquakes at Axial yesterday?"), null);
+  const { default: worker } = await import("../src/index.js");
+  let reach = "08-Oct-2026 11:00:00";
+  t.mock.method(globalThis, "fetch", async (url) => String(url) === "http://axial.ocean.washington.edu"
+    ? new Response(`Catalog last updated at 22-Oct-2026 22:32:06 UTC with locations up to ${reach} UTC`)
+    : new Response(hypo71, { status: 200 }));
+  const ask = async (query) => (await worker.fetch(new Request("https://w.example/v1/answer", {
+    method: "POST", headers: { origin: "https://coszo.org", "content-type": "application/json" }, body: JSON.stringify({ query }),
+  }), {})).json();
+  const notYet = await ask("How many earthquakes at Axial on 2026-10-21?");
+  assert.match(notYet.answer, /cannot count .* yet: its earthquake locations reach only 2026-10-08 11:00 UTC/);
+  assert.equal(notYet.events.length, 0);
+  reach = "23-Sep-2026 12:00:00";                                                         // the day only half located
+  const partial = await ask("How many earthquakes at Axial on 2026-09-23?");
+  assert.match(partial.answer, /^There were \d+ Axial Seamount earthquakes .* reach only 2026-09-23 12:00 UTC so far, so this counts the day only up to then\.$/);
+  reach = "24-Sep-2026 21:00:00";
+  const all = (await ask("How many earthquakes at Axial on 2026-09-23?")).events;
+  const big = await ask("How many earthquakes above magnitude 1 at Axial on 2026-09-23?");
+  assert.equal(big.events.length, all.filter((e) => e.mag > 1).length);
+  assert.ok(big.events.length < all.length);
+  assert.match(big.answer, new RegExp(`^There were ${big.events.length} Axial Seamount earthquakes of magnitude above 1 \\(of ${all.length} in all\\)`));
+});
+
+test("a catalog that has stopped updating has no file for the day, which is an answer, not a failure", async (t) => {
+  const { default: worker } = await import("../src/index.js");
+  let home = () => new Response("Catalog last updated at 12-Nov-2026 02:04:37 UTC with locations up to 12-Nov-2026 01:00:00 UTC");
+  t.mock.method(globalThis, "fetch", async (url) => (String(url) === "http://axial.ocean.washington.edu" ? home() : new Response("", { status: 404 })));
+  const ask = async (query, tz) => {
+    const res = await worker.fetch(new Request("https://w.example/v1/answer", {
+      method: "POST", headers: { origin: "https://coszo.org", "content-type": "application/json" }, body: JSON.stringify({ query, tz }),
+    }), {});
+    return [res.status, await res.json()];
+  };
+  const [status, stale] = await ask("How many earthquakes at Axial on 2026-11-14?", "America/Los_Angeles");
+  assert.equal(status, 200);
+  assert.match(stale.answer, /cannot count .* yet: its earthquake locations reach only 2026-11-12 01:00 UTC/);
+  assert.equal(stale.events.length, 0);
+  home = () => new Response("", { status: 502 });                                        // nor can the coverage be read
+  const [status2, unknown] = await ask("How many earthquakes at Axial on 2026-11-14?");
+  assert.equal(status2, 200);
+  assert.match(unknown.answer, /^The live Axial catalog has no file for .* yet, so it cannot count that day\./);
+});
+
+test("a status question is answered from the instrument's live check, cited as the instrument", async (t) => {
+  assert.ok(isStatusQuestion("is the pressure gauge at slope base operational"));
+  assert.ok(!isStatusQuestion("What does the pressure gauge at Slope Base measure?"));
+  const record = { chunk_id: "I-1", collection_id: "instruments", title: "Oregon Slope Base Seafloor Pressure Sensor",
+    text: "Reference designator RS01SLBS-MJ01A-06-PRESTA101.", citations: [{ source_id: "I-1", url: "https://ooinet.oceanobservatories.org/x" }] };
+  assert.equal(refdesOf(record), "RS01SLBS-MJ01A-06-PRESTA101");
+  assert.match(liveStatusHit(record, "RS01SLBS-MJ01A-06-PRESTA101", { untracked: true }).text, /does not track it/);
+  const { default: worker } = await import("../src/index.js");
+  let prompt = "";
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    const u = String(url);
+    if (u.endsWith("/v1/context")) return Response.json({ hits: [record], neighbors: [], tool_hints: [] });
+    if (u === "https://gw.example/status/RS01SLBS-MJ01A-06-PRESTA101") {
+      return Response.json({ refdes: "RS01SLBS-MJ01A-06-PRESTA101", status: "OPERATIONAL", data: { code: "GOOD", checkedAt: "2026-10-22T23:00:10Z" }, evidenceMode: "live" });
+    }
+    prompt = JSON.parse(init.body).contents[0].parts[0].text;
+    return Response.json({ candidates: [{ content: { parts: [{ text: "Yes, it is operating [1]." }] } }] });
+  });
+  const res = await worker.fetch(new Request("https://w.example/v1/answer", {
+    method: "POST", headers: { origin: "https://coszo.org", "content-type": "application/json" },
+    body: JSON.stringify({ query: "is the pressure gauge at slope base operational" }),
+  }), { ATLAS_API_KEY: "k", ATLAS_API_ORIGIN: "https://api.example", GEMINI_API_KEY: "g", ATLAS_MAP_GATEWAY_ORIGIN: "https://gw.example" });
+  const data = await res.json();
+  assert.match(prompt, /^Live status: Oregon Slope Base Seafloor Pressure Sensor \| sources: \[1\]\n.*is operating, checked live by Nereus.*2026-10-22 23:00 UTC\) is GOOD\./m);
+  assert.match(prompt, /checked against the live monitor moments ago/);
+  assert.equal(data.answer_citations.length, 1);                                       // the live check cites the instrument
+});
+
+test("a status question is searched for its instrument, and only that type's records are checked live", () => {
+  assert.equal(searchText(statusSearch("Are the CTDs at Southern Hydrate Ridge online?")), "the CTD at Southern Hydrate Ridge");
+  assert.equal(searchText("Where are the ADCPs?"), "Where are the ADCP?");
+  assert.equal(searchText("What does DAS record?"), "What does distributed acoustic sensing record?");   // DAS is no plural
+  const ctd = askedType("Is the CTD at Southern Hydrate Ridge online?");
+  assert.ok(ctd.some((t) => t.test("MARUM CTD-DO instrument")) && !ctd.some((t) => t.test("Southern Hydrate Ridge Summit ADCP")));
+  assert.deepEqual(liveTargetOf({ title: "Axial Seamount Eastern Caldera Seismic Station AXEC1 (description)" }), { kind: "waveform", id: "OO.AXEC1" });
+  assert.deepEqual(liveTargetOf({ text: "CTD RS01SBPS-PC01A-4A-CTDPFA103" }), { kind: "status", id: "RS01SBPS-PC01A-4A-CTDPFA103" });
+  assert.equal(liveTargetOf({ title: "AXIAL SEAMOUNT" }), null);
+  const wave = liveStatusHit({ title: "Station AXEC1 (description)" }, "OO.AXEC1",
+    { kind: "waveform", recording: true, channel: "EHZ", rate: 200, latestMs: Date.UTC(2026, 9, 22, 23, 12), delayMinutes: 2 });
+  assert.equal(wave.text, "Station AXEC1 (OO.AXEC1) is recording, checked live at EarthScope: its newest waveform (EHZ, 200 samples/s) is from 2026-10-22 23:12 UTC, 2 min behind real time.");
+});
+
+test("Auto answers on the paid fallback only after Gemini and Groq refuse, and never asks OpenRouter", async (t) => {
+  const { default: worker } = await import("../src/index.js");
+  const asked = [];
+  t.mock.method(globalThis, "fetch", async (url) => {
+    const u = String(url);
+    if (u.endsWith("/v1/context")) return Response.json({ hits: [{ chunk_id: "I", collection_id: "instruments", title: "Gauge", text: "A gauge." }], neighbors: [], tool_hints: [] });
+    if (u.endsWith("/v1/passages")) return Response.json({ hits: [] });
+    asked.push(new URL(u).hostname);
+    if (u.startsWith("https://api.openai.com/")) return Response.json({ output_text: "A gauge [1]." });
+    return Response.json({ error: "rate limited" }, { status: 429 });
+  });
+  const env = { ATLAS_API_KEY: "k", ATLAS_API_ORIGIN: "https://api.example", GEMINI_API_KEY: "g", GROQ_API_KEY: "q",
+    OPENROUTER_API_KEY: "o", OPENAI_API_KEY: "p", AUTO_FALLBACK_OPENAI_MODEL: "gpt-5.4-mini" };
+  const res = await worker.fetch(new Request("https://w.example/v1/answer", {
+    method: "POST", headers: { origin: "https://coszo.org", "content-type": "application/json" }, body: JSON.stringify({ query: "What does the gauge measure?" }),
+  }), env);
+  const data = await res.json();
+  assert.equal(data.answer_model, "OpenAI gpt-5.4-mini");
+  assert.equal(asked.at(-1), "api.openai.com");
+  assert.ok(asked.includes("generativelanguage.googleapis.com") && asked.includes("api.groq.com"));
+  assert.ok(!asked.includes("openrouter.ai"));          // OpenRouter is no longer a route, even with a key
+});
+
+test("the OOI model answers through its relay with the relay token, picked or first in Auto", async (t) => {
+  const { default: worker } = await import("../src/index.js");
+  const asked = [];
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    const u = String(url);
+    if (u.endsWith("/v1/context")) return Response.json({ hits: [{ chunk_id: "I", collection_id: "instruments", title: "Gauge", text: "A gauge." }], neighbors: [], tool_hints: [] });
+    if (u.endsWith("/v1/passages")) return Response.json({ hits: [] });
+    asked.push(new URL(u).hostname);
+    if (u === "https://relay.example/v1/chat/completions") {
+      assert.equal(init.headers.authorization, "Bearer r");
+      return Response.json({ choices: [{ message: { content: "A gauge [1]." } }] });
+    }
+    return Response.json({ error: "rate limited" }, { status: 429 });
+  });
+  const env = { ATLAS_API_KEY: "k", ATLAS_API_ORIGIN: "https://api.example", GEMINI_API_KEY: "g", GROQ_API_KEY: "q",
+    OPENROUTER_API_KEY: "o", OOI_RELAY_ORIGIN: "https://relay.example/", OOI_RELAY_TOKEN: "r" };
+  const ask = (model) => worker.fetch(new Request("https://w.example/v1/answer", {
+    method: "POST", headers: { origin: "https://coszo.org", "content-type": "application/json" },
+    body: JSON.stringify({ query: "What does the gauge measure?", model }),
+  }), env).then((res) => res.json());
+  assert.equal((await ask("ooi-gemma-4-26b")).answer_model, "OOI Gemma 4 26B-A4B");
+  assert.deepEqual(asked, ["relay.example"]);
+  asked.length = 0;
+  assert.equal((await ask("auto")).answer_model, "OOI Gemma 4 26B-A4B");
+  assert.deepEqual(asked, ["relay.example"]);
+});
+
+test("the OOI model goes through the VPC binding when it answers, not the quick-tunnel URL", async (t) => {
+  const { default: worker } = await import("../src/index.js");
+  const asked = [];
+  const relayed = [];
+  t.mock.method(globalThis, "fetch", async (url) => {
+    const u = String(url);
+    if (u.endsWith("/v1/context")) return Response.json({ hits: [{ chunk_id: "I", collection_id: "instruments", title: "Gauge", text: "A gauge." }], neighbors: [], tool_hints: [] });
+    if (u.endsWith("/v1/passages")) return Response.json({ hits: [] });
+    asked.push(new URL(u).hostname);
+    return Response.json({ error: "rate limited" }, { status: 429 });
+  });
+  const OOI_RELAY = { fetch: async (url, init) => {
+    relayed.push([String(url), init.headers.authorization]);
+    return Response.json({ choices: [{ message: { content: "A gauge [1]." } }] });
+  } };
+  const env = { ATLAS_API_KEY: "k", ATLAS_API_ORIGIN: "https://api.example", GEMINI_API_KEY: "g",
+    OOI_RELAY, OOI_RELAY_ORIGIN: "https://old-quick-tunnel.example", OOI_RELAY_TOKEN: "r" };
+  for (const model of ["ooi-gemma-4-26b", "auto"]) {
+    const res = await worker.fetch(new Request("https://w.example/v1/answer", {
+      method: "POST", headers: { origin: "https://coszo.org", "content-type": "application/json" },
+      body: JSON.stringify({ query: "What does the gauge measure?", model }),
+    }), env).then((r) => r.json());
+    assert.equal(res.answer_model, "OOI Gemma 4 26B-A4B");
+  }
+  assert.deepEqual(relayed, Array(2).fill(["http://127.0.0.1:8787/v1/chat/completions", "Bearer r"]));
+  assert.deepEqual(asked, []);
+});
+
+test("a quick tunnel's URL answers when the named tunnel behind the VPC binding is down", async (t) => {
+  const { default: worker } = await import("../src/index.js");
+  const asked = [];
+  t.mock.method(globalThis, "fetch", async (url) => {
+    const u = String(url);
+    if (u.endsWith("/v1/context")) return Response.json({ hits: [{ chunk_id: "I", collection_id: "instruments", title: "Gauge", text: "A gauge." }], neighbors: [], tool_hints: [] });
+    if (u.endsWith("/v1/passages")) return Response.json({ hits: [] });
+    asked.push(u);
+    return Response.json({ choices: [{ message: { content: "A gauge [1]." } }] });
+  });
+  const OOI_RELAY = { fetch: async () => { throw new Error("no tunnel connector"); } };
+  const env = { ATLAS_API_KEY: "k", ATLAS_API_ORIGIN: "https://api.example", OOI_RELAY,
+    OOI_RELAY_ORIGIN: "https://quick.example/", OOI_RELAY_TOKEN: "r" };
+  const res = await worker.fetch(new Request("https://w.example/v1/answer", {
+    method: "POST", headers: { origin: "https://coszo.org", "content-type": "application/json" },
+    body: JSON.stringify({ query: "What does the gauge measure?", model: "ooi-gemma-4-26b" }),
+  }), env).then((r) => r.json());
+  assert.equal(res.answer_model, "OOI Gemma 4 26B-A4B");
+  assert.deepEqual(asked, ["https://quick.example/v1/chat/completions"]);
+});
+
+test("Auto moves on to Gemini when the OOI relay is down", async (t) => {
+  const { default: worker } = await import("../src/index.js");
+  const asked = [];
+  t.mock.method(globalThis, "fetch", async (url) => {
+    const u = String(url);
+    if (u.endsWith("/v1/context")) return Response.json({ hits: [{ chunk_id: "I", collection_id: "instruments", title: "Gauge", text: "A gauge." }], neighbors: [], tool_hints: [] });
+    if (u.endsWith("/v1/passages")) return Response.json({ hits: [] });
+    asked.push(new URL(u).hostname);
+    if (u.startsWith("https://relay.example/")) return new Response("tunnel gone", { status: 530 });
+    return Response.json({ candidates: [{ content: { parts: [{ text: "A gauge [1]." }] } }] });
+  });
+  const env = { ATLAS_API_KEY: "k", ATLAS_API_ORIGIN: "https://api.example", GEMINI_API_KEY: "g",
+    OOI_RELAY_ORIGIN: "https://relay.example", OOI_RELAY_TOKEN: "r" };
+  const res = await worker.fetch(new Request("https://w.example/v1/answer", {
+    method: "POST", headers: { origin: "https://coszo.org", "content-type": "application/json" },
+    body: JSON.stringify({ query: "What does the gauge measure?", model: "auto" }),
+  }), env).then((r) => r.json());
+  assert.equal(res.answer_model, "gemini-2.5-flash");
+  assert.deepEqual(asked, ["relay.example", "generativelanguage.googleapis.com"]);
+});
+
+test("a research answer names what is missing only when something is", () => {
+  const prompt = answerPrompt({ question: "Which eruptions were on the south rift?", evidence: "e", sources: [], mode: "research" });
+  assert.match(prompt, /If the evidence leaves part of the question unanswered, say in one short closing section what is missing/);
+  assert.match(prompt, /When the evidence answers the question fully, add no such section/);
+  assert.doesNotMatch(prompt, /State clearly what the evidence does not establish/);
+  assert.match(prompt, /never present a partial sum as the total/);
+});
+
+test("a network-wide question about one instrument type is given every record of that type", () => {
+  assert.equal(typeInventory("which CTD sensors are in the network").search, "CTD instrument");
+  assert.equal(typeInventory("Which seismometers are on the RCA?").search, "seismometer seismic station instrument");
+  assert.equal(typeInventory("which CTDs are at Axial?"), null);                 // a site: the inventory search keeps to it
+  assert.equal(typeInventory("What does a CTD measure?"), null);                  // not a listing
+  assert.equal(typeInventory("what DAS experiments were done here"), null);       // the DAS experiments have their own
+  assert.equal(typeInventory("What is Pythia's Oasis, and which fault is thought to drain the overpressured reservoir?"), null);
+  assert.equal(typeInventory("At about what temperature and pressure do subseafloor reactions buffer the fluid?"), null);
+  assert.equal(typeInventory("At what depths were the hydrophones?"), null);
+  assert.ok(typeInventory("which CTD sensors are in the network").record.test("Oregon Shelf Benthic Package CTD"));
+});
+
+test("a question about the papers that used a sensor finds the codes papers name it by", () => {
+  assert.ok(isPaperUsageQuestion("What papers used AXEC2 and AXEC1?"));
+  assert.ok(isPaperUsageQuestion("Which studies used the Slope Base pressure gauge?"));
+  assert.ok(!isPaperUsageQuestion("What does the AXEC1 seismometer record?"));
+  assert.ok(!isPaperUsageQuestion("Which multibeam echosounder was used to map bubble plumes in the 2016 time-series study?"));
+  assert.equal(instrumentSearch("Which studies used the Slope Base pressure gauge?"), "Slope Base pressure gauge");
+  assert.deepEqual(instrumentCodes(["What papers used AXEC2 and AXEC1?"]), ["AXEC2", "AXEC1"]);
+  assert.deepEqual(instrumentCodes(["Axial Seamount Eastern Caldera Seismic Station AXEC2\ncanonical identifier EARTHSCOPE-OO-AXEC2"]), ["AXEC2"]);
+  assert.deepEqual(instrumentCodes(["ASHES Hydrothermal Field CTD\nCanonical identifier: RS03ASHS-MJ03B-10-CTDPFB304"]), ["RS03ASHS-MJ03B-10-CTDPFB304", "CTDPFB304", "MJ03B"]);
+  assert.deepEqual(instrumentCodes(["ASHES Cabled Observatory Vent Imaging Sonar (COVIS)\nsonar"]), ["COVIS"]);
+  assert.deepEqual(instrumentCodes(["Canonical identifier: RS01SLBS-MJ01A-06-PRESTA101"]), ["RS01SLBS-MJ01A-06-PRESTA101", "PRESTA101", "MJ01A"]);
+  assert.equal(askedPlace("Which studies used the Slope Base pressure gauge?"), "Slope Base");
+  assert.equal(askedPlace("What papers used AXEC2 and AXEC1?"), "");
+  assert.equal(askedPlace("What papers used COVIS data?"), "");
+  assert.deepEqual(questionCodes("Which papers used the BOTPT at Axial?"), ["BOTPT"]);
+  assert.deepEqual(questionCodes("Which OOI RCA papers used AXEC2?"), ["AXEC2"]);
+  assert.equal(askedPlace("Which papers used the BOTPT at Axial?"), "Axial");
+});
+
+const ASSETS = {
+  instruments: [
+    { refdes: "RS03CCAL-MJ03F-05-BOTPTA301", name: "Axial Seamount Central Caldera Seafloor Pressure", instrument: "Bottom Pressure and Tilt", site: "Central Caldera", codes: ["BOTPT", "BOTP"], calibration: false },
+    { refdes: "RS03CCAL-MJ03F-09-SCPRAA301", name: "Central Caldera Self-Calibrating Pressure Recorder", instrument: "Self-Calibrating Pressure Recorder", site: "Central Caldera", codes: ["SCPRA", "SCPR"], calibration: false, sourced: ["ooi_assets_sourced_scpr_cabled_gauges", "ooi_assets_sourced_scpr_unit001_2013"], located: ["ooi_assets_sourced_scpr_cabled_gauges"] },
+    { refdes: "RS03AXBS-LJ03A-12-CTDPFB301", name: "Axial Seamount Base Seafloor CTD", instrument: "CTD", site: "Axial Base Seafloor", codes: ["CTDPF", "CTDP"], calibration: true },
+    { refdes: "RS03AXPD-DP03A-01-CTDPFL304", name: "Axial Seamount Deep Profiler CTD Profiler", instrument: "CTD", site: "Axial Base Deep Profiler Mooring", codes: ["CTDPF", "CTDP"], calibration: true },
+    { refdes: "RS01SLBS-LJ01A-12-CTDPFB101", name: "Oregon Slope Base Seafloor CTD", instrument: "CTD", site: "Oregon Slope Base Seafloor", codes: ["CTDPF", "CTDP"], calibration: true },
+    { refdes: "RS01SUM1-LJ01B-12-VEL3DB104", name: "Southern Hydrate Ridge Flank 3D Current Meter", instrument: "3-D Single Point Velocity Meter", site: "Southern Hydrate Summit 1 Seafloor", codes: ["VEL3D", "VEL3"], calibration: false },
+  ],
+  nodes: { "RS03AXBS-LJ03A": { id: "ooi_assets_node_RS03AXBS-LJ03A", name: "Low-Power JBox (LJ03A)", site: "Axial Base Seafloor", sourced: ["ooi_assets_sourced_lj03a_2017_swap"] },
+    "RS03CCAL-MJ03F": { id: "ooi_assets_node_RS03CCAL-MJ03F", name: "Medium-Power JBox (MJ03F)", site: "Central Caldera", sourced: [] } },
+  sites: { "Central Caldera": "ooi_assets_site_Central_Caldera", "Southern Hydrate Summit 1 Seafloor": "ooi_assets_site_Southern_Hydrate_Summit_1_Seafloor" },
+  types: { CTD: "ooi_assets_type_CTD" },
+  cruise_years: { 2025: "ooi_assets_cruises_2025" },
+  depth_bands: [{ low: 2000, high: null, id: "deep" }, { low: 1000, high: 2000, id: "mid" }, { low: 200, high: 1000, id: "upper" }, { low: null, high: 200, id: "shallow" }],
+};
+
+test("an asset-metadata question asks for the records the directory names: the instrument, its calibrations, a type, cruise year or depth band", () => {
+  // The instrument's record, then its components' serials from the papers, each cited to its paper.
+  assert.deepEqual(assetChunkIds("what is the serial number of the SCPR at axial seamount?", ASSETS),
+    ["ooi_assets_RS03CCAL-MJ03F-09-SCPRAA301", "ooi_assets_sourced_scpr_cabled_gauges", "ooi_assets_sourced_scpr_unit001_2013"]);
+  // Where it is: its record, whose deployments give positions and depths, and the paper that gives its position,
+  // without an earlier unit's.
+  for (const q of ["Where is the SCPR at Axial Seamount?", "What is the location of the SCPR at Axial Seamount?", "What are the coordinates of the SCPR?"]) {
+    assert.deepEqual(assetChunkIds(q, ASSETS), ["ooi_assets_RS03CCAL-MJ03F-09-SCPRAA301", "ooi_assets_sourced_scpr_cabled_gauges"], q);
+  }
+  assert.ok(assetChunkIds("Where was the SCPR deployed in 2013?", ASSETS).includes("ooi_assets_sourced_scpr_unit001_2013"));
+  assert.deepEqual(assetChunkIds("Where is Axial Seamount?", ASSETS), []);
+  assert.deepEqual(assetChunkIds("What is the serial number of the junction box at Axial Base?", ASSETS),
+    ["ooi_assets_node_RS03AXBS-LJ03A", "ooi_assets_sourced_lj03a_2017_swap"]);
+  assert.deepEqual(assetChunkIds("When was MJ03F replaced?", ASSETS), ["ooi_assets_node_RS03CCAL-MJ03F"]);
+  assert.deepEqual(assetChunkIds("When was the BOTPT at Central Caldera last recovered?", ASSETS), ["ooi_assets_RS03CCAL-MJ03F-05-BOTPTA301"]);
+  assert.deepEqual(assetChunkIds("What are the calibration coefficients of the Axial Base CTD?", ASSETS),
+    ["ooi_assets_RS03AXBS-LJ03A-12-CTDPFB301", "ooi_assets_calibration_RS03AXBS-LJ03A-12-CTDPFB301"]);
+  // Up to three instances, each one's record; more, the type's record (twelve CTDs in the real directory).
+  assert.deepEqual(assetChunkIds("Which CTDs are Sea-Bird SBE 16plus?", ASSETS),
+    ["ooi_assets_RS03AXBS-LJ03A-12-CTDPFB301", "ooi_assets_RS03AXPD-DP03A-01-CTDPFL304", "ooi_assets_RS01SLBS-LJ01A-12-CTDPFB101"]);
+  assert.deepEqual(assetChunkIds("How many deployments has the Axial Base deep profiler CTD had?", ASSETS), ["ooi_assets_RS03AXPD-DP03A-01-CTDPFL304"]);
+  const many = { ...ASSETS, instruments: [...ASSETS.instruments, ...["A", "B"].map((x) => ({ ...ASSETS.instruments[2], refdes: `RS03ECAL-MJ03E-12-CTDPFB30${x}`, site: "Eastern Caldera" }))] };
+  assert.deepEqual(assetChunkIds("Which CTDs are Sea-Bird SBE 16plus?", many), ["ooi_assets_type_CTD"]);
+  assert.deepEqual(assetChunkIds("Which instruments were deployed on Visions 25?", ASSETS), ["ooi_assets_cruises_2025"]);
+  assert.deepEqual(assetChunkIds("Which instruments are deeper than 2500 m?", ASSETS), ["deep"]);
+  assert.deepEqual(assetChunkIds("Which instruments are deeper than 1500 m?", ASSETS), ["deep", "mid"]);
+  assert.deepEqual(assetChunkIds("Which instruments at Southern Hydrate Ridge have been redeployed most often?", ASSETS),
+    ["ooi_assets_site_Southern_Hydrate_Summit_1_Seafloor"]);
+  assert.deepEqual(assetChunkIds("serial number of RS01SLBS-LJ01A-12-CTDPFB101", ASSETS), ["ooi_assets_RS01SLBS-LJ01A-12-CTDPFB101"]);
+});
+
+test("the most specific instrument a question names wins: a code, a plural code, an instrument on a profiler", () => {
+  const dir = { ...ASSETS, instruments: [...ASSETS.instruments,
+    { refdes: "RS03ASHS-PN03B-06-CAMHDA301", name: "ASHES HD Camera", instrument: "HD Digital Video Camera", site: "ASHES Vent Field", codes: ["CAMHD", "CAMH"], calibration: false },
+    { refdes: "RS03ASHS-MJ03B-07-CAMDSB303", name: "ASHES Still Camera", instrument: "Digital Still Camera", site: "ASHES Vent Field", codes: ["CAMDS", "CAMD"], calibration: false },
+    { refdes: "RS01SBPD-DP01A-00-ENG000000", name: "Slope Base Deep Profiler", instrument: "Profiler vehicle (engineering)", site: "Oregon Slope Base Deep Profiler Mooring", codes: ["ENG00", "ENG0"], calibration: false },
+    { refdes: "RS01SBPD-DP01A-02-VEL3DA103", name: "Slope Base Deep Profiler 3D Current Meter", instrument: "3-D Single Point Velocity Meter", site: "Oregon Slope Base Deep Profiler Mooring", codes: ["VEL3D", "VEL3"], calibration: false }] };
+  assert.deepEqual(assetChunkIds("What serial numbers has the CAMHD camera had?", dir), ["ooi_assets_RS03ASHS-PN03B-06-CAMHDA301"]);
+  assert.deepEqual(assetChunkIds("What changed between deployments of the Slope Base deep profiler VEL3D?", dir), ["ooi_assets_RS01SBPD-DP01A-02-VEL3DA103"]);
+  assert.deepEqual(assetChunkIds("When was the deep profiler at Slope Base last recovered?", dir), ["ooi_assets_RS01SBPD-DP01A-00-ENG000000"]);
+  assert.deepEqual(assetChunkIds("Which VEL3Ds are there and who makes them?", dir),
+    ["ooi_assets_RS01SUM1-LJ01B-12-VEL3DB104", "ooi_assets_RS01SBPD-DP01A-02-VEL3DA103"]);
+});
+
+test("other questions ask for no asset records", () => {
+  for (const q of ["which seismometers doesnt have 0 degree azimuth orientation", "what is the model of the 2015 eruption", "how many earthquakes today"]) {
+    assert.deepEqual(assetChunkIds(q, ASSETS), [], q);
+  }
+  assert.equal(isAssetQuestion("When was the BOTPT last recovered?"), true);
+  assert.equal(isAssetQuestion("Which CTDs are Sea-Bird?"), true);
+  // "self-calibrating" names the SCPR, and the absolute SCPR (ASCPR) is a campaign instrument, not the cabled one
+  assert.equal(isAssetQuestion("How accurate are the absolute self-calibrating pressure recorder (ASCPR) campaign measurements off Newport?"), false);
+  assert.deepEqual(assetChunkIds("How accurate are the absolute self-calibrating pressure recorder (ASCPR) campaign measurements off Newport, Oregon, and where were they made?", ASSETS), []);
+});
+
+test("an asset question fetches the directory's records by id and leads the evidence with them", async (t) => {
+  const { default: worker } = await import("../src/index.js");
+  let asked;
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    const u = String(url);
+    if (u.endsWith("/v1/context")) return Response.json({ hits: [{ chunk_id: "W", collection_id: "websites", title: "Central Caldera", text: "A page." }], neighbors: [], tool_hints: [] });
+    if (u.endsWith("/v1/passages")) return Response.json({ hits: [] });
+    if (u.endsWith("/v1/chunks")) {
+      asked = JSON.parse(init.body);
+      return Response.json({ hits: [{ chunk_id: asked.chunk_ids[0], collection_id: "ooi_asset_management", title: "SCPR", text: "serial number 001/C",
+        citations: [{ source_id: "S", title: "Deploy", url: "https://github.com/oceanobservatories/asset-management" }] }] });
+    }
+    return Response.json({ candidates: [{ content: { parts: [{ text: "Serial 001/C [1]." }] } }] });
+  });
+  const env = { ATLAS_API_KEY: "k", ATLAS_API_ORIGIN: "https://api.example", GEMINI_API_KEY: "g" };
+  const res = await worker.fetch(new Request("https://w.example/v1/answer", {
+    method: "POST", headers: { origin: "https://coszo.org", "content-type": "application/json" },
+    body: JSON.stringify({ query: "What is the serial number of the SCPR at Axial Seamount?", model: "gemini-2.5-flash" }),
+  }), env).then((r) => r.json());
+  assert.equal(asked.collection_id, "ooi_asset_management");
+  assert.equal(asked.chunk_ids[0], "ooi_assets_RS03CCAL-MJ03F-09-SCPRAA301");
+  assert.ok(asked.chunk_ids.includes("ooi_assets_sourced_scpr_cabled_gauges"));   // the gauges' serials, cited to the 2023 paper
+  assert.equal(res.answer_citations[0].url, "https://github.com/oceanobservatories/asset-management");
+});
+
+test("a paper search with no paper in the evidence keys on the question's numbers, names and long words", () => {
+  assert.deepEqual(distinctiveWords("How long was the 2021 upwelling season off the US Pacific Northwest, and between which dates?"),
+    ["2021", "US", "Pacific", "Northwest", "upwelling"]);
+  assert.deepEqual(distinctiveWords("What is it?"), []);
+});
+
+test("a research question whose evidence holds no paper asks the paper abstracts, then those papers' full text", async (t) => {
+  const { default: worker } = await import("../src/index.js");
+  const calls = [];
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    const u = String(url), body = init?.body ? JSON.parse(init.body) : {};
+    calls.push([new URL(u).pathname, body]);
+    if (u.endsWith("/v1/context")) return Response.json({ hits: [{ chunk_id: "W", collection_id: "websites", title: "VISIONS'21 Live Video", text: "Live video from 2021." }], neighbors: [], tool_hints: [] });
+    if (u.endsWith("/v1/search")) return Response.json({ hits: [{ chunk_id: "L", collection_id: "literature", title: "Widespread and increasing near-bottom hypoxia",
+      text: "The 2021 summer upwelling season was unusually strong.", citations: [{ source_id: "OOI-ZOT-129", title: "Barth et al.", url: "https://doi.org/10.1038/s41598-024-54476-0" }] }] });
+    if (u.endsWith("/v1/passages")) return Response.json({ hits: [{ chunk_id: "P", collection_id: "literature_fulltext", title: "Widespread and increasing near-bottom hypoxia",
+      text: "The 2021 upwelling season lasted 189 days, from March 22 to September 16.", citations: [{ source_id: "OOI-ZOT-129", title: "Barth et al.", url: "https://doi.org/10.1038/s41598-024-54476-0" }] }] });
+    return Response.json({ candidates: [{ content: { parts: [{ text: "189 days, March 22 to September 16 [1]." }] } }] });
+  });
+  const env = { ATLAS_API_KEY: "k", ATLAS_API_ORIGIN: "https://api.example", GEMINI_API_KEY: "g" };
+  await worker.fetch(new Request("https://w.example/v1/answer", {
+    method: "POST", headers: { origin: "https://coszo.org", "content-type": "application/json" },
+    body: JSON.stringify({ query: "How long was the 2021 upwelling season off the US Pacific Northwest, and between which dates?", model: "gemini-2.5-flash" }),
+  }), env);
+  const search = calls.find(([path, body]) => path === "/v1/search" && body.collection_ids?.includes("literature"));
+  assert.equal(search[1].query, "2021 or US or Pacific or Northwest or upwelling");
+  const passages = calls.find(([path]) => path === "/v1/passages");
+  assert.ok(passages[1].paper_keys.includes("10.1038/s41598-024-54476-0"));
+  const prompt = calls.find(([path]) => path.includes("generateContent"))[1].contents[0].parts[0].text;
+  assert.match(prompt, /189 days/);
+});
+
+test("a question about getting an instrument's data names the OOI sites whose pages say how", () => {
+  assert.equal(isDataAccessQuestion("How to download data from shallow profiler at slope base"), true);
+  assert.equal(isDataAccessQuestion("how do I download the DAS24 data"), false);   // a named DAS dataset has its own routes
+  assert.equal(isDataAccessQuestion("how do I get to Axial seamount"), false);
+  const sites = { ...ASSETS, instruments: [...ASSETS.instruments,
+    { refdes: "RS01SBPS-SF01A-2A-CTDPFA102", name: "Oregon Slope Base Shallow Profiler CTD Profiler", instrument: "CTD", site: "Oregon Slope Base Shallow Profiler Mooring", codes: ["CTDPF", "CTDP"], calibration: true }] };
+  assert.deepEqual(dataAccessSites("How to download data from shallow profiler at slope base", sites), ["RS01SBPS"]);
+  assert.deepEqual(dataAccessSites("how do I get the CTD data at Axial Base", sites), ["RS03AXBS"]);   // the seafloor one
+  assert.deepEqual(dataAccessSites("how do I download OOI data", sites), []);
+});
+
+test("a data access answer leads with the platform's site page, names its parts, and leaves out other data's routes", () => {
+  const prompt = answerPrompt({ question: "How to download data from shallow profiler at slope base", evidence: "e", sources: [], mode: "compact", access: true });
+  assert.match(prompt, /Lead with the platform's own site page/);
+  assert.match(prompt, /Mounted on lines/);
+  assert.match(prompt, /Leave out routes for other data/);
+  assert.doesNotMatch(prompt, /for each dataset or experiment/);   // not the DAS datasets' layout
+  assert.doesNotMatch(answerPrompt({ question: "How do I get the DAS data?", evidence: "e", sources: [], mode: "compact" }), /site page/);
+});
+
+test("a data access question names its site's instruments of the type it asks for, both a mooring's parts", () => {
+  const sites = { ...ASSETS, instruments: [...ASSETS.instruments,
+    { refdes: "RS03AXPS-SF03A-2A-CTDPFA302", name: "Axial Seamount Shallow Profiler CTD Profiler", instrument: "CTD", site: "Axial Base Shallow Profiler Mooring", codes: ["CTDPF"] },
+    { refdes: "RS03AXPS-PC03A-4A-CTDPFA303", name: "Axial Seamount Shallow Profiler CTD Profiler", instrument: "CTD", site: "Axial Base Shallow Profiler Mooring", codes: ["CTDPF"] }] };
+  assert.deepEqual(dataAccessInstruments("How do I get the CTD data from the 200 m platform at Axial Base shallow profiler", sites),
+    ["RS03AXPS-SF03A-2A-CTDPFA302", "RS03AXPS-PC03A-4A-CTDPFA303"]);
+  assert.deepEqual(dataAccessInstruments("How to download data from shallow profiler at axial base", sites), []);   // no type named
+});
+
+test("a download recipe in the evidence: the easiest route, one script from its code, nothing invented, no credentials", () => {
+  const evidence = "How to download X (RS03CCAL-MJ03F-05-BOTPTA301) data: recipes (download recipe) | sources: [1]\nEasiest: OOI ERDDAP ...";
+  const prompt = answerPrompt({ question: "Download bottom pressure at the Central Caldera for March 2025", evidence, sources: [], mode: "compact", access: true });
+  assert.match(prompt, /single ```python fenced block/);
+  assert.match(prompt, /change only its START and END/);
+  assert.match(prompt, /Never invent a dataset ID/);
+  assert.match(prompt, /never put a password, username or token/);
+  assert.doesNotMatch(prompt, /Lead with the platform's own site page/);   // not the platform-level answer
+  assert.doesNotMatch(prompt, /no Markdown hashes/);                          // a script's comments are hashes
+  // without a recipe, the platform answer stands
+  assert.match(answerPrompt({ question: "q", evidence: "e", sources: [], mode: "compact", access: true }), /Lead with the platform's own site page/);
+});
+
+test("a recipe is found by the instrument a question picks, the designator or station it names, two at most", async () => {
+  const { recipeChunkIds } = await import("../src/index.js");
+  assert.deepEqual(recipeChunkIds("download RS03CCAL-MJ03F-05-BOTPTA301 data", []), ["recipe_RS03CCAL-MJ03F-05-BOTPTA301"]);
+  assert.deepEqual(recipeChunkIds("a script for AXBA1 waveforms", []), ["recipe_EARTHSCOPE-OO-AXBA1"]);
+  // the SCPR is catalogued as SCPRAAA301; OOI's designator reaches it
+  assert.deepEqual(recipeChunkIds("pressure at MJ03F", ["RS03CCAL-MJ03F-09-SCPRAA301"]), ["recipe_SCPRAAA301"]);
+  assert.equal(recipeChunkIds("x", ["RS03CCAL-MJ03F-05-BOTPTA301", "RS03CCAL-MJ03F-07-A0ABPA301", "RS03CCAL-MJ03F-09-SCPRAA301"]).length, 2);
+  // COSZO sensors with no OOI code: a pressure benchmark by its station, a planned sensor by its site and type.
+  assert.deepEqual(recipeChunkIds("where do I download the O1 pressure sensor data", []), ["recipe_COSZO-BPR-O1"]);
+  assert.deepEqual(recipeChunkIds("O2B and O3 bottom pressure recorder data", []), ["recipe_COSZO-BPR-O2B", "recipe_COSZO-BPR-O3"]);
+  assert.deepEqual(recipeChunkIds("download O2 sensor data from the shallow profiler", []), []);   // oxygen, not O2
+  assert.deepEqual(recipeChunkIds("How do I download data from the Oregon Mid Slope absolute pressure gauge?", []),
+    ["recipe_COSZO-OO-CZMID-APG"]);
+  assert.deepEqual(recipeChunkIds("Oregon Outer Shelf current meter data", []), ["recipe_COSZO-OO-CZOSH-VEL3D"]);
+  assert.deepEqual(recipeChunkIds("Oregon Shelf differential pressure gauge data", []), ["recipe_COSZO-OO-CZSHF-DPG"]);
+  // An OOI instrument the question names comes first, and keeps a planned namesake out.
+  assert.deepEqual(recipeChunkIds("download Oregon Offshore Benthic Package 3D Current Meter (CE04OSBP-LJ01C-07-VEL3DC107) data", []),
+    ["recipe_CE04OSBP-LJ01C-07-VEL3DC107"]);
+  assert.deepEqual(recipeChunkIds("Oregon Offshore current meter data", ["CE04OSBP-LJ01C-07-VEL3DC107"]),
+    ["recipe_CE04OSBP-LJ01C-07-VEL3DC107", "recipe_COSZO-OO-CZOFF-VEL3D"]);
+});
+
+test("a download question naming a type and no place gets every instrument of it: the type's overview and its example", async () => {
+  const { typeRecipeIds } = await import("../src/index.js");
+  const DIRECTORY = (await import("../src/asset_directory.json", { with: { type: "json" } })).default;
+  const oxygen = typeOnlyInstruments("How to download the oxygen sensor data", DIRECTORY);
+  assert.equal(oxygen.length, 13);
+  assert.deepEqual(typeRecipeIds(oxygen), ["recipe_type_dissolved_oxygen", "recipe_RS01SBPS-PC01A-4A-DOSTAD103"]);
+  // no type word: the classes its words name; "pressure" is the BOTPT, the tidal gauges, the HPIES, A-0-A and SCPR
+  const pressure = typeRecipeIds(typeOnlyInstruments("how can I download pressure data", DIRECTORY));
+  assert.ok(pressure.includes("recipe_type_self_calibrating_pressure_recorder") && pressure.includes("recipe_type_pressure"));
+  // a place, node or designator keeps the question to its instruments
+  assert.deepEqual(typeOnlyInstruments("download oxygen data at Axial Base", DIRECTORY), []);
+  assert.deepEqual(typeOnlyInstruments("download oxygen data from MJ03F", DIRECTORY), []);
+  assert.deepEqual(typeOnlyInstruments("how do I download data", DIRECTORY), []);
+  const evidence = "Where to download dissolved oxygen data: every dissolved oxygen instrument (download recipe) | sources: [1]\n- ...";
+  const prompt = answerPrompt({ question: "How to download the oxygen sensor data", evidence, sources: [], mode: "compact", access: true });
+  assert.match(prompt, /how many there are/);
+  assert.match(prompt, /under 400/);
+  assert.doesNotMatch(answerPrompt({ question: "q", evidence: "X data: recipes (download recipe) | sources: [1]", sources: [], mode: "compact", access: true }), /how many there are/);
+});
+
+test("an orientation question gets every station's orientation summary, and the records of the few stations it means", async () => {
+  const { orientationChunkIds } = await import("../src/index.js");
+  for (const q of ["What is the azimuth of AXEC3?", "What seismometers have orientation issues?", "How are the seismometers at Axial Seamount oriented?",
+    "What is the orientation of the seismometer at Southern Hydrate Ridge?", "Which way is the Slope Base OBS pointing? what is its orientation",
+    "which axial seismic stations have disoriented components", "Are any OBS horizontals misaligned?"]) {
+    assert.ok(isOrientationQuestion(q), q);
+    assert.equal(orientationChunkIds(q)[0], "station_metadata_seismometer_orientation");
+  }
+  assert.ok(!isOrientationQuestion("What is the orientation of the ADCP at Axial Base?"));
+  assert.ok(!isOrientationQuestion("What seismometers are at Axial?"));
+  assert.deepEqual(orientationChunkIds("What is the azimuth of AXEC3?"), ["station_metadata_seismometer_orientation", "station_metadata_OO_AXEC3"]);
+  assert.deepEqual(orientationChunkIds("Which way is the Slope Base OBS pointing? what is its orientation"), ["station_metadata_seismometer_orientation", "station_metadata_OO_HYSB1"]);
+  // Axial's eight stations are in the summary; their own records would crowd it
+  assert.deepEqual(orientationChunkIds("How are the seismometers at Axial Seamount oriented?"), ["station_metadata_seismometer_orientation"]);
+});
+
+test("an orientation question about a place is answered for that place's stations only", async () => {
+  const DIRECTORY = (await import("../src/asset_directory.json", { with: { type: "json" } })).default;
+  const IDS = (await import("../src/instrument_ids.json", { with: { type: "json" } })).default;
+  assert.deepEqual(placeStations("What is the orientation of the seismometer at Southern Hydrate Ridge?", DIRECTORY, IDS), ["HYS11", "HYS12", "HYS13", "HYS14"]);
+  assert.deepEqual(placeStations("How are the seismometers at Axial Seamount oriented?", DIRECTORY, IDS),
+    ["AXAS1", "AXAS2", "AXBA1", "AXCC1", "AXEC1", "AXEC2", "AXEC3", "AXID1"]);
+  assert.deepEqual(placeStations("What seismometers have orientation issues?", DIRECTORY, IDS), []);
+  assert.deepEqual(placeStations("What seismometers are at Axial?", DIRECTORY, IDS), []);   // not about orientation
+  const prompt = answerPrompt({ question: "q", evidence: "e", sources: [], mode: "full", stations: ["HYS11", "HYS12"] });
+  assert.match(prompt, /stations are HYS11, HYS12\. Answer for those stations only/);
+  assert.doesNotMatch(answerPrompt({ question: "q", evidence: "e", sources: [], mode: "full" }), /Answer for those stations only/);
+});
+
+test("a place's orientation summary keeps only its stations", () => {
+  const text = ["Seismometer orientation of every OO network station.",
+    "Seismometers whose orientation metadata is inconsistent now: AXID1 (its north channels disagree: EHN at 0°; LHN, MHN, SHN at 35°), HYS11 (EHN at 0°; LHN at 35°).",
+    "Earlier seismometer epochs with inconsistent orientation metadata: none.",
+    "Seismometers misoriented now (not aligned with north): AXEC1 (128°), HYS12 (35°).",
+    "- OO.AXEC1 (RSN Axial East Caldera 1), 2014-08-01 to present: north component EHN at 128°.",
+    "- OO.HYS12 (RSN Hydrate Summit 1-2), 2014-08-01 to present: north component EHN at 35°."].join("\n");
+  const axial = orientationForStations(text, ["AXEC1", "AXID1"]);
+  assert.match(axial, /inconsistent now: AXID1 \(its north channels disagree: EHN at 0°; LHN, MHN, SHN at 35°\)\./);
+  assert.match(axial, /not aligned with north\): AXEC1 \(128°\)\./);
+  assert.match(axial, /- OO\.AXEC1 /);
+  assert.doesNotMatch(axial, /HYS1/);
+  assert.match(orientationForStations(text, ["HYS12"]), /inconsistent now: none\./);
+  assert.equal(orientationForStations(text, []), text);
+});
+
+test("an orientation issue question names only the stations with an issue", () => {
+  for (const q of ["which axial seismic stations have disoriented components", "which seismic stations have misoriented components", "What seismometers have orientation issues?",
+    "Which seismometers are not oriented to north?", "Are any OBS components misrotated?", "Which stations have alignment issues?", "Which seismometers are not correctly oriented?"]) {
+    assert.ok(isOrientationIssueQuestion(q), q);
+    assert.match(answerPrompt({ question: q, evidence: "e", sources: [], mode: "compact", stations: ["AXID1"] }), /Name each station the evidence gives as misoriented/);
+  }
+  assert.ok(!isOrientationIssueQuestion("How are the seismometers at Axial Seamount oriented?"));
+  assert.match(answerPrompt({ question: "How are the seismometers at Axial Seamount oriented?", evidence: "e", sources: [], mode: "compact", stations: ["AXID1"] }), /each with its azimuth/);
+});
+
+test("a location question gives an instrument's position from each source that has one", () => {
+  assert.match(answerPrompt({ question: "What is the location of the SCPR at Axial Seamount?", evidence: "e", sources: [], mode: "compact" }), /give each position with its depth and its own citation/);
+  assert.doesNotMatch(answerPrompt({ question: "What is the serial number of the SCPR?", evidence: "e", sources: [], mode: "compact" }), /give each position/);
+});
+
+test("a request for code for a task gets that task's recipe: its task and instrument words, the most task words", async () => {
+  const TASKS = (await import("../src/task_recipes.json", { with: { type: "json" } })).default;
+  const wave = ["task_earthquake_waveform"];
+  assert.deepEqual(taskRecipeIds("Give me Python code to download Oregon Slope Base Seafloor Pressure Sensor (Tidal Pressure Gauge) "
+    + "(RS01SLBS-MJ01A-06-PRESTA101) data from 2025-03-01 00:00 to 2025-03-02 00:00 UTC", TASKS), []);   // its name, not a task
+  const gauge = ["task_prest_detide"];   // a tidal pressure gauge is not a BOTPT
+  assert.deepEqual(taskRecipeIds("Write code to remove the tides from the Slope Base tidal pressure gauge", TASKS), gauge);
+  assert.deepEqual(taskRecipeIds("Write code to remove the tides from the Axial Base tidal pressure gauge", TASKS), gauge);
+  assert.deepEqual(taskRecipeIds("python script to detide the PRESTB102 pressure at Southern Hydrate Ridge", TASKS), gauge);
+  assert.deepEqual(taskRecipeIds("How do I remove the tides from the HYSB1 seafloor pressure?", TASKS), gauge);
+  assert.deepEqual(taskRecipeIds("Write code to remove the tides from the eastern caldera BOTPT pressure for August 2026", TASKS), ["task_botpt_detide"]);
+  for (const name of ["Oregon Shelf Benthic Package 3D Current Meter (CE02SHBP-LJ01D-07-VEL3DC108)",
+    "Axial Seamount Base Spectrophotometer (AC-S) (RS03AXBS-LJ03A-11-OPTAAC303)",
+    "Oregon Offshore Benthic Package Broadband Hydrophone (CE04OSBP-LJ01C-11-HYDBBA105)",
+    "ASHES Hydrothermal Field Thermistor Array (RS03ASHS-MJ03B-07-TMPSFA301)",
+    "Axial Seamount Central Caldera Tiltmeter/Accelerometer Station AXCC2 (EARTHSCOPE-OO-AXCC2)"]) {
+    assert.deepEqual(taskRecipeIds(`Give me Python code to download ${name} data from 2025-03-01 00:00 to 2025-03-02 00:00 UTC`, TASKS), [], name);
+  }
+  assert.deepEqual(taskRecipeIds("Plot the ASHES thermistor array temperatures for a week", TASKS), ["task_tmpsf_vent_temperature"]);
+  assert.deepEqual(taskRecipeIds("Write a script to plot the waveform of an Axial earthquake at AXCC1", TASKS), wave);
+  assert.deepEqual(taskRecipeIds("how do I remove the instrument response from a seismometer and bandpass it?", TASKS), wave);
+  assert.deepEqual(taskRecipeIds("Plot yesterday's biggest earthquake at AXEC2", TASKS), wave);
+  assert.deepEqual(taskRecipeIds("python code for the seismogram of the 2015 eruption's largest quake at AXCC1", TASKS), wave);
+  assert.deepEqual(taskRecipeIds("What does the waveform of an Axial earthquake look like?", TASKS), []);   // no request for code
+  assert.deepEqual(taskRecipeIds("Write a script to download CTD temperature at Axial Base", TASKS), []);   // no task of it
+  assert.deepEqual(taskRecipeIds("a script for AXBA1 waveforms", TASKS), []);   // getting the data: its download recipe
+  const psd = ["task_seismic_noise_psd"];
+  assert.deepEqual(taskRecipeIds("Write code to compute the PPSD of AXCC1 for a week", TASKS), psd);
+  assert.deepEqual(taskRecipeIds("plot the noise at AXCC1", TASKS), psd);   // plot is any task's; noise is this one's
+  assert.deepEqual(taskRecipeIds("How do I make a power spectral density of the HYSB1 seismometer compared with Peterson's noise models?", TASKS), psd);
+  const sta = ["task_sta_lta_detection"];
+  assert.deepEqual(taskRecipeIds("Write a script to detect earthquakes at Axial yesterday with STA/LTA", TASKS), sta);
+  assert.deepEqual(taskRecipeIds("Write code to count Axial earthquakes on 15 October 2025", TASKS), sta);   // code, not the live count
+  assert.deepEqual(taskRecipeIds("How many earthquakes were there at Axial yesterday?", TASKS), []);   // the live count
+  const hyd = ["task_hydrophone_spectrogram"];
+  assert.deepEqual(taskRecipeIds("Write code for a spectrogram of the Axial Base broadband hydrophone", TASKS), hyd);
+  assert.deepEqual(taskRecipeIds("How do I plot fin whale calls on the AXCC1 hydrophone?", TASKS), hyd);
+  assert.deepEqual(taskRecipeIds("Python code for the noise PSD of the AXCC1 hydrophone", TASKS), hyd);   // the hydrophone's
+  assert.deepEqual(taskRecipeIds("Python code for the noise PSD of AXCC1", TASKS), psd);                  // the seismometer's
+  const up = ["task_axial_uplift"];
+  assert.deepEqual(taskRecipeIds("Write code to plot Axial Seamount's inflation over the last year", TASKS), up);
+  assert.deepEqual(taskRecipeIds("How do I compute the uplift rate from the BOTPT bottom pressure at the caldera center?", TASKS), up);
+  assert.deepEqual(taskRecipeIds("python script for the differential uplift between MJ03F and MJ03E", TASKS), up);
+  assert.deepEqual(taskRecipeIds("Write code for a T-S diagram from the Slope Base shallow profiler", TASKS), ["task_profiler_ctd_section"]);
+  assert.deepEqual(taskRecipeIds("How do I plot a depth-time section of oxygen from the Axial Base shallow profiler?", TASKS), ["task_profiler_ctd_section"]);
+  assert.deepEqual(taskRecipeIds("Write a script for daily mean temperature at the ASHES CTD without QARTOD failed data", TASKS), ["task_qc_time_series"]);
+  assert.deepEqual(taskRecipeIds("How do I plot the current speed and direction from the Axial Base ADCP?", TASKS), ["task_adcp_currents"]);
+  assert.deepEqual(taskRecipeIds("Plot yesterday's biggest earthquake at AXEC2", TASKS), wave);
+  const avail = ["task_earthscope_availability"], cover = ["task_erddap_coverage"];
+  assert.deepEqual(taskRecipeIds("Write code to check which Axial seismometers had data in 2023 and their gaps", TASKS), avail);
+  assert.deepEqual(taskRecipeIds("python script for the daily availability of the AXCC1 hydrophone (HDH) last month", TASKS), avail);
+  assert.deepEqual(taskRecipeIds("How do I find outages at the Hydrate Ridge stations HYS11-HYS14?", TASKS), avail);
+  assert.deepEqual(taskRecipeIds("Write code to find when the caldera BOTPT pressure has data on ERDDAP", TASKS), cover);
+  assert.deepEqual(taskRecipeIds("how do I check which days the Axial Base CTD oxygen is missing?", TASKS), cover);
+  assert.deepEqual(taskRecipeIds("script for the data coverage of RS03CCAL-MJ03F-05-BOTPTA301", TASKS), cover);
+  assert.deepEqual(taskRecipeIds("Write code to plot the waveform of the 2015 eruption's largest quake at AXCC1", TASKS), wave);   // not availability
+  assert.deepEqual(taskRecipeIds("Write a script for daily mean temperature at the ASHES CTD without QARTOD failed data", TASKS), ["task_qc_time_series"]);
+  assert.deepEqual(taskRecipeIds("data availability of AXEC2's seismometer", TASKS, { code: true }), avail);
+  const tide = ["task_botpt_detide"];
+  assert.deepEqual(taskRecipeIds("Write code to detide the caldera center BOTPT bottom pressure", TASKS), tide);
+  assert.deepEqual(taskRecipeIds("How do I remove the tides from the MJ03D pressure with UTide?", TASKS), tide);
+  assert.deepEqual(taskRecipeIds("python script for hourly seafloor depth at ASHES without tides", TASKS), tide);
+  assert.deepEqual(taskRecipeIds("Write code to plot Axial Seamount's inflation over the last year", TASKS), up);   // still the uplift's
+  assert.deepEqual(taskRecipeIds("How do I compute the uplift rate from the BOTPT bottom pressure at the caldera center?", TASKS), up);
+  const meta = ["task_station_response"];
+  assert.deepEqual(taskRecipeIds("Write code to list the channel epochs and sensitivities of the OO short-period stations", TASKS), meta);
+  assert.deepEqual(taskRecipeIds("python script to get AXEC1's orientation and azimuths from StationXML", TASKS), meta);
+  assert.deepEqual(taskRecipeIds("How do I convert HYS13 counts to physical units with its sensitivity?", TASKS), meta);
+  assert.deepEqual(taskRecipeIds("how do I remove the instrument response from a seismometer and bandpass it?", TASKS), wave);   // still the waveform's
+  const pack = ["task_event_waveform_package"];
+  assert.deepEqual(taskRecipeIds("Write code for a record section of the Kamchatka M8.8 at the OO broadbands", TASKS), pack);
+  assert.deepEqual(taskRecipeIds("python script to save SAC files of every M2+ Axial earthquake last week at AXCC1 and AXEC2", TASKS), pack);
+  assert.deepEqual(taskRecipeIds("How do I cut teleseismic P windows rotated to radial and transverse at HYSB1?", TASKS), pack);
+  assert.deepEqual(taskRecipeIds("Write code to save the waveforms of M4.5 or larger earthquakes within 500 km of Axial in September 2026 at AXCC1 and AXAS1, response removed, as MiniSEED", TASKS), pack);   // not one waveform's
+  assert.deepEqual(taskRecipeIds("Write code to plot the waveform at AXCC1 from 2026-10-20 03:10 to 03:14 UTC with the instrument response removed and a 4-30 Hz bandpass", TASKS), wave);
+  assert.deepEqual(taskRecipeIds("Write a script to detect Axial earthquakes with STA/LTA and compare with the catalog", TASKS), sta);   // detection's
+  assert.deepEqual(taskRecipeIds("Plot the waveform of the 2015 eruption's largest earthquake at AXCC1", TASKS), wave);   // one event: the waveform's
+  const das = ["task_das_strain"];
+  assert.deepEqual(taskRecipeIds("How do I open one of the 2021 OptaSense minute files from the South cable and convert the raw phase to strain?", TASKS), das);
+  assert.deepEqual(taskRecipeIds("Write code to turn a minute of the May 2024 OptoDAS strain rate into strain and plot it", TASKS), das);
+  assert.deepEqual(taskRecipeIds("python script to plot fin whale calls on the RCA south cable DAS in November 2021", TASKS), das);   // not the hydrophone's
+  assert.deepEqual(taskRecipeIds("das25 OptoDAS header: dataScale, sensitivities, true dx and gauge length", TASKS, { code: true }), das);
+  const tilt = ["task_botpt_tilt"];
+  assert.deepEqual(taskRecipeIds("Write code to get hourly LILY tilt from the eastern caldera BOTPT with the relevels stitched", TASKS), tilt);
+  assert.deepEqual(taskRecipeIds("How do I remove the jumps in the x and y tilt of the Axial caldera BOTPT?", TASKS), tilt);
+  assert.deepEqual(taskRecipeIds("python script for the hourly tilt at MJ03D since 2023", TASKS), tilt);   // not the detide's hourly
+  assert.deepEqual(taskRecipeIds("Write code to plot Axial Seamount's inflation over the last year", TASKS), up);   // still the uplift's
+  const vel = ["task_vel3d_currents"];
+  assert.deepEqual(taskRecipeIds("Write code for hourly currents from the MAVS point current meter at International District", TASKS), vel);
+  assert.deepEqual(taskRecipeIds("How do I get a QC'd week of Axial Base bottom currents from the VEL3D?", TASKS), vel);
+  assert.deepEqual(taskRecipeIds("python script for 15-min mean speed from the Oregon Offshore Vector current meter", TASKS), vel);
+  assert.deepEqual(taskRecipeIds("How do I plot the current speed and direction from the Axial Base ADCP?", TASKS), ["task_adcp_currents"]);   // still the ADCP's
+  const vent = ["task_tmpsf_vent_temperature"];
+  assert.deepEqual(taskRecipeIds("Write code to find which TMPSF thermistors at ASHES are warm and which read ambient", TASKS), vent);
+  assert.deepEqual(taskRecipeIds("How do I check whether the diffuse-flow temperatures at ASHES breathe with the tide?", TASKS), vent);
+  assert.deepEqual(taskRecipeIds("python code for hourly means of the 24 vent thermistors in March 2019", TASKS), vent);
+  assert.deepEqual(taskRecipeIds("python script for hourly seafloor depth at ASHES without tides", TASKS), tide);   // still the detide's
+  assert.deepEqual(taskRecipeIds("script for the data coverage of the ASHES TMPSF", TASKS), cover);   // coverage, not the thermistors' task
+  // two tasks that match: the one with more of its task words
+  const two = [{ chunk_id: "a", about: "seism", task: "\\b(?:plot)\\b" }, { chunk_id: "b", about: "seism", task: "\\b(?:plot|psd|noise)\\b" }];
+  assert.deepEqual(taskRecipeIds("plot the noise PSD of a seismometer", two), ["b"]);
+});
+
+test("a task recipe's Sources line is one citation each; its header says task recipe; it shares the recipes' room", () => {
+  const hit = { chunk_id: "task_x", collection_id: "task_recipes", title: "Task recipe: X",
+    text: "How to x (task recipe).\nSources: ObsPy: Trace.remove_response (https://docs.obspy.org/a.html); Waldhauser et al. 2020, Precision Seismic Monitoring (https://doi.org/10.1029/2019jb018796).",
+    citations: [{ source_id: "TASK-SOURCE-x", title: "Task recipe: X", url: "https://docs.obspy.org/a.html" }] };
+  const cited = withRouteCitations(hit).citations;
+  assert.deepEqual(cited.map((c) => c.url), ["https://docs.obspy.org/a.html", "https://doi.org/10.1029/2019jb018796"]);
+  assert.equal(cited[0].title, "Task recipe: X");
+  assert.equal(cited[1].title, "Waldhauser et al. 2020, Precision Seismic Monitoring");
+  // only a task recipe's Sources line counts
+  assert.equal(withRouteCitations({ ...hit, collection_id: "websites" }).citations.length, 1);
+  const numbers = new Map(cited.map((c, i) => [sourceKey(c.source_id, c.url), i + 1]));
+  assert.match(evidencePackage([withRouteCitations(hit)], numbers), /^Task recipe: X \(task recipe\) \| sources: \[1\] \[2\]/);
+});
+
+test("a task recipe in the evidence: its script changed only where it says, every step kept, nothing invented", () => {
+  const evidence = "Task recipe: Plot X (task recipe) | sources: [1]\n...\n\nHow to download AXCC1 data (download recipe) | sources: [2]\n...";
+  const prompt = answerPrompt({ question: "write code to plot an earthquake at AXCC1", evidence, sources: [], mode: "compact", access: true });
+  assert.match(prompt, /copy the task recipe's script and change only the values its To change line names/);
+  assert.match(prompt, /Keep every processing step/);
+  assert.match(prompt, /never put a password, username or token/);
+  assert.doesNotMatch(prompt, /change only its START and END/);   // not the download recipe's answer
+  assert.match(prompt, /under 250/);
+  assert.match(answerPrompt({ question: "q", evidence, sources: [], mode: "compact", access: true, today: "2026-11-02" }), /Today is 2026-11-02 \(UTC\): a time such as yesterday/);
+  assert.doesNotMatch(prompt, /If a requested dataset is missing|say in one short closing section what is missing/);   // no missing-evidence note
+});
+
+test("code mode (the chat's Code toggle): any question about a task gets its recipe; none matching lists the tasks", async () => {
+  const TASKS = (await import("../src/task_recipes.json", { with: { type: "json" } })).default;
+  assert.deepEqual(taskRecipeIds("Axial's noise at AXCC1 last week", TASKS), []);                       // not asked for code
+  assert.deepEqual(taskRecipeIds("Axial's noise at AXCC1 last week", TASKS, { code: true }), ["task_seismic_noise_psd"]);
+  assert.deepEqual(taskRecipeIds("fin whale calls on the AXEC2 hydrophone", TASKS, { code: true }), ["task_hydrophone_spectrogram"]);
+  assert.deepEqual(taskRecipeIds("What is Axial Seamount?", TASKS, { code: true }), []);
+  const answer = codeModeAnswer(TASKS);
+  assert.match(answer, /none matches this question/);
+  assert.equal(answer.split("\n").filter((line) => line.startsWith("- ")).length, TASKS.length);
+  assert.ok(TASKS.every((t) => t.title));
+});
+
+test("a task answer's script is the tested script with the model's settings; a broken setting keeps the recipe's", () => {
+  const recipe = "Steps.\n```python\nimport x\nSTATION = \"AXCC1\"   # the station\nSTART, END = \"2025-01-01\", \"2025-01-02\"\nVARS = {\n    \"a\": 1,\n}\ne = x.E(server=\"s\", protocol=\"tabledap\", response=\"csv\")\n```\nPitfalls.";
+  const answer = "Why.\n\n```python\nimport x\nSTATION = \"AXEC2\"   # the station\nSTART, END = \"2025-03-01, \"2025-03-02\"\nVARS = {\n    \"a\": 1,\n    \"b\": 2,\n}\nNEW = 3\ne = x.E(server=\"s\", protocol=\"tabledap, response=\"csv\")\n```\n- A pitfall [1].";
+  const out = withTestedScript(answer, recipe);
+  assert.match(out, /STATION = "AXEC2"/);                                   // the model's setting
+  assert.match(out, /START, END = "2025-01-01", "2025-01-02"/);            // its broken one: the recipe's
+  assert.match(out, /VARS = \{\n {4}"a": 1,\n {4}"b": 2,\n\}/);           // a setting over several lines
+  assert.match(out, /protocol="tabledap", response="csv"/);                // every other line is the recipe's
+  assert.doesNotMatch(out, /NEW = 3/);
+  assert.match(out, /^Why\./);
+  assert.match(out, /- A pitfall \[1\]\.$/);
+  assert.equal(withTestedScript("No script.", recipe), "No script.");
+  // Cut off at the token limit inside the script: the whole script, with the settings written before the last line.
+  const cut = withTestedScript("Why.\n\n```python\nimport x\nSTATION = \"AXEC2\"   # the station\nSTART, END = \"2025-03-01\", \"2025-03", recipe);
+  assert.match(cut, /STATION = "AXEC2"/);
+  assert.match(cut, /START, END = "2025-01-01", "2025-01-02"/);
+  assert.match(cut, /response="csv"\)\n```$/);
+});
+
+test("when the high-rate seismic data stop reaching EarthScope, the count says so and since when", async (t) => {
+  const { default: worker } = await import("../src/index.js");
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-11-15T22:45:00Z") });
+  const cutoff = Date.parse("2026-11-14T08:00:00Z");
+  const probes = [];
+  t.mock.method(globalThis, "fetch", async (url) => {
+    const u = new URL(String(url));
+    if (u.host === "axial.ocean.washington.edu" && u.pathname === "/") {
+      return new Response("Catalog last updated at 12-Nov-2026 02:04:37 UTC with locations up to 12-Nov-2026 01:00:00 UTC");
+    }
+    if (u.host === "service.earthscope.org") {
+      const cha = u.searchParams.get("cha"), start = Date.parse(`${u.searchParams.get("starttime")}Z`);
+      probes.push(cha);
+      const has = cha === "LHZ" || (u.searchParams.get("sta") === "AXCC1" && start < cutoff);   // AXAS1 is withheld too
+      return has ? new Response(new Uint8Array(512)) : new Response(null, { status: 204 });
+    }
+    return new Response("", { status: 404 });
+  });
+  const res = await worker.fetch(new Request("https://w.example/v1/answer", {
+    method: "POST", headers: { origin: "https://coszo.org", "content-type": "application/json" },
+    body: JSON.stringify({ query: "How many earthquakes at Axial today?", tz: "America/Los_Angeles" }),
+  }), {});
+  const data = await res.json();
+  assert.equal(res.status, 200);
+  assert.match(data.answer, /^Axial earthquakes for Sunday, November 15 cannot be counted from public data yet\. The seismometers are recording/);
+  assert.match(data.answer, /since about 2026-11-14 08:00 UTC their high-sample-rate data .* have not reached it/);
+  assert.match(data.answer, /has located earthquakes only up to 2026-11-12 01:00 UTC, having stopped updating before the high-rate data stopped reaching EarthScope\./);
+  assert.match(data.answer, /efforts are made to backfill .* so the count should appear then\.$/);
+  assert.deepEqual(data.answer_citations.map((c) => c.id), ["axial-live-catalog", "earthscope-oo-dataselect"]);
+  assert.ok(probes.length <= 27, `${probes.length} EarthScope requests`);
+});
+
+test("a day the catalog has not reached, with the seismic data flowing, keeps the catalog's own explanation", async (t) => {
+  const { default: worker } = await import("../src/index.js");
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-11-15T22:45:00Z") });
+  t.mock.method(globalThis, "fetch", async (url) => {
+    const u = new URL(String(url));
+    if (u.host === "axial.ocean.washington.edu" && u.pathname === "/") return new Response("with locations up to 12-Nov-2026 01:00:00 UTC");
+    if (u.host === "service.earthscope.org") return new Response(new Uint8Array(512));
+    return new Response("", { status: 404 });
+  });
+  const data = await (await worker.fetch(new Request("https://w.example/v1/answer", {
+    method: "POST", headers: { origin: "https://coszo.org", "content-type": "application/json" },
+    body: JSON.stringify({ query: "How many earthquakes at Axial on 2026-11-14?" }),
+  }), {})).json();
+  assert.match(data.answer, /^The live Axial catalog cannot count .* yet: its earthquake locations reach only 2026-11-12 01:00 UTC/);
+  assert.doesNotMatch(data.answer, /EarthScope/);
+});
+
+test("general pages on getting OOI data give way to a recipe with no OOI route", () => {
+  const m2m = { chunk_id: "A", collection_id: "arcada", title: "Accessing OOI M2M API data (Python)", text: "How to download OOI Regional Cabled Array data via the M2M REST API." };
+  const coszo = { chunk_id: "B", collection_id: "websites", title: "Data · COSZO", text: "Each data product is served as a continuous real-time stream and as archived records, accessible through the OOI data portal." };
+  const botpt = { chunk_id: "C", collection_id: "websites", title: "OOI Bottom Pressure Preliminary Data Now Available Online", text: "bottom pressure sensor data from the OOI BOTPT instruments" };
+  const science = { chunk_id: "D", collection_id: "websites", title: "Axial inflation", text: "OOI pressure records show Axial Seamount inflating." };
+  const paper = { chunk_id: "E", collection_id: "literature", title: "Cook et al. 2023", text: "Data are available through the OOI data portal." };
+  const hits = [m2m, coszo, botpt, science, paper];
+  const ucsd = { chunk_id: "recipe_COSZO-BPR-O1", collection_id: "data_recipes", text: "Easiest: UC San Diego Library ... https://library.ucsd.edu/dc/object/bb6529640g" };
+  assert.deepEqual(withoutOffRouteAccess(hits, [ucsd]).map((hit) => hit.chunk_id), ["D", "E"]);
+  // An OOI instrument's recipe, a type overview or no recipe leaves them.
+  const ctd = { chunk_id: "recipe_RS03AXBS-LJ03A-12-CTDPFB301", collection_id: "data_recipes", text: "https://erddap.dataexplorer.oceanobservatories.org/erddap/" };
+  assert.equal(withoutOffRouteAccess(hits, [ucsd, ctd]).length, 5);
+  assert.equal(withoutOffRouteAccess(hits, [{ ...ucsd, chunk_id: "recipe_type_bottom_pressure_recorder" }]).length, 5);
+  assert.equal(withoutOffRouteAccess(hits, [{ chunk_id: "S", collection_id: "websites", title: "Slope Base" }]).length, 5);
+});
+
+test("a type's records have room of their own: all 29 pressure records reach the evidence", () => {
+  const records = Array.from({ length: 29 }, (_, i) => ({ chunk_id: `R${i}`, collection_id: "instruments", title: `Pressure record ${i}`,
+    text: "x".repeat(530), inventory: true }));
+  const page = { chunk_id: "P", collection_id: "websites", title: "A page", text: "q".repeat(9_000) };
+  const evidence = evidencePackage([...records, page], new Map());
+  assert.ok(evidence.includes("Pressure record 28 (instrument inventory)\n"));
+  assert.ok(evidence.length <= 26_100);
+  // the main evidence keeps the rest of the prompt
+  assert.equal((evidence.match(/q/g) || []).length, 6_000 - "A page (website)\n".length);
+  // without them, a page has the main room it had
+  assert.equal((evidencePackage([page], new Map()).match(/q/g) || []).length, 9_000);
+});
+
+test("a list of the Cascadia margin's instruments leaves out Axial Seamount's", () => {
+  assert.equal(typeInventory("what bottom pressure gauges are present in the cascadia region?").margin, true);
+  assert.equal(typeInventory("list all the pressure sensors on the Cascadia margin").margin, true);
+  assert.equal(typeInventory("which pressure gauges are on the RCA?").margin, false);
+  const record = (title, location) => ({ title, text: `Instrument: ${title}\nLocation: ${location}\nStatus: x` });
+  assert.ok(isAxialRecord(record("International District Hydrothermal Field 2 Seafloor Pressure", "Axial Seamount International District")));
+  assert.ok(isAxialRecord(record("ASHES Hydrothermal Field Seafloor Pressure", "ASHES Hydrothermal Field, Axial Seamount")));
+  assert.ok(isAxialRecord(record("Axial Self-Calibrating Pressure Recorder unit 001 (2013-2015 short mooring)", "summit caldera")));
+  assert.ok(!isAxialRecord(record("Southern Hydrate Ridge Flank Seafloor Pressure (Tidal Pressure Gauge)", "Southern Hydrate Ridge")));
+  assert.ok(!isAxialRecord(record("Bottom pressure recorder O1", "O1")));
+  assert.ok(!isAxialRecord(record("Oregon Mid Slope cabled Self-Calibrating Pressure Recorder (SCPR)", "Oregon Mid Slope")));
+});
+
+test("a list of COSZO's instruments keeps the records COSZO names among their projects", () => {
+  assert.equal(typeInventory("what bottom pressure gauges are part of coszo?").coszo, true);
+  assert.equal(typeInventory("which pressure gauges are on the RCA?").coszo, false);
+  const record = (title, projects) => ({ title, text: `Instrument: ${title}\nProjects: ${projects}\nLocation: x` });
+  assert.ok(isCoszoRecord(record("Oregon Slope Base Seafloor Pressure Sensor (Tidal Pressure Gauge)", "Regional Cabled Array, COSZO")));
+  assert.ok(isCoszoRecord(record("Bottom pressure recorder O1", "COSZO")));
+  assert.ok(!isCoszoRecord(record("Axial Seamount Base Seafloor Pressure Sensor (Tidal Pressure Gauge)", "Regional Cabled Array")));
+  assert.ok(!isCoszoRecord({ title: "Data · COSZO", text: "COSZO data" }));
+});
+
+test("a Cascadia margin question leaves out Axial's records, and Axial's lines of a type summary", () => {
+  assert.ok(isMarginQuestion("where are the vel3d sensors at cascadia slope"));
+  assert.ok(!isMarginQuestion("is Axial part of the Cascadia margin?"));
+  assert.ok(!isMarginQuestion("where are the VEL3D sensors?"));
+  assert.ok(typeInventory("where are the vel3d sensors at cascadia slope").record.test("Oregon Mid Slope three-dimensional current meter"));
+  assert.ok(!typeInventory("where are the vel3d sensors at cascadia slope").record.test("Oregon Offshore Benthic Package ADCP (75 kHz)"));
+  assert.equal(typeInventory("which current meters are on the RCA?").search, "ADCP current instrument");
+  assert.ok(offMargin({ collection_id: "ooi_asset_management", title: "Axial Seamount Base Seafloor 3D Current Meter (RS03AXBS-MJ03A-12-VEL3DB301)", text: "" }));
+  assert.ok(!offMargin({ collection_id: "literature", title: "Axial Seamount inflation", text: "" }));
+  const summary = { chunk_id: "ooi_assets_type_3_D_Single_Point_Velocity_Meter", collection_id: "ooi_asset_management", title: "Every RCA 3-D Single Point Velocity Meter instrument",
+    text: "Every RCA 3-D Single Point Velocity Meter instrument\nThe RCA has 3 cabled 3-D Single Point Velocity Meter instruments in OOI asset-management. By make and model: Nobska MAVS-4: RS01SLBS-MJ01A-12-VEL3DB101, RS03AXBS-MJ03A-12-VEL3DB301; Nortek VECTOR: CE02SHBP-LJ01D-07-VEL3DC108.\n- CE02SHBP-LJ01D-07-VEL3DC108 (Oregon Shelf Benthic Package 3D Current Meter), Nortek VECTOR: deployed now.\n- RS01SLBS-MJ01A-12-VEL3DB101 (Oregon Slope Base Seafloor 3D Current Meter), Nobska MAVS-4: deployed now.\n- RS03AXBS-MJ03A-12-VEL3DB301 (Axial Seamount Base Seafloor 3D Current Meter), Nobska MAVS-4: deployed now." };
+  const text = marginAssets(summary).text;
+  assert.ok(!/RS03|Axial Seamount Base/.test(text));
+  assert.match(text, /The RCA has 2 cabled 3-D Single Point Velocity Meter instruments on the Cascadia margin/);
+  assert.match(text, /- RS01SLBS-MJ01A-12-VEL3DB101/);
+});
+
+test("a type list is marked in the evidence and listed whole, the planned ones as planned", () => {
+  const record = { chunk_id: "R", collection_id: "instruments", title: "Oregon Mid Slope three-dimensional current meter", text: "Planned: a COSZO sensor not yet operating.", inventory: true };
+  const evidence = evidencePackage([record], new Map());
+  assert.match(evidence, /^Oregon Mid Slope three-dimensional current meter \(instrument inventory\)/);
+  const margin = answerPrompt({ question: "where are the vel3d sensors at cascadia slope", evidence, sources: [], mode: "research" });
+  assert.match(margin, /List every one of them/);
+  assert.match(margin, /the Oregon Shelf, Outer Shelf, Offshore, Mid Slope, Slope Base and Southern Hydrate Ridge sites/);
+  const network = answerPrompt({ question: "which 3D current meters are in the network?", evidence, sources: [], mode: "research" });
+  assert.match(network, /List every one of them/);
+  assert.doesNotMatch(network, /Cascadia margin/);
+  assert.doesNotMatch(answerPrompt({ question: "where are the vel3d sensors at cascadia slope", evidence: "A page\nx", sources: [], mode: "research" }), /List every one of them/);
+});
+
+test("a passage found by a range of station codes says which code it names", async () => {
+  const { withRangeNote } = await import("../src/helpers.js");
+  const hit = { text: "four located at the ridge summit at a water depth of ∼800 m (HYS11‐14) and one at the slope base (HYSB1)." };
+  assert.match(withRangeNote(hit, ["HYS14"]).text, /^\(This passage names HYS14 within the range "HYS11‐14"\.\)\n/);
+  assert.equal(withRangeNote(hit, ["HYSB1"]), hit);                   // named as it is
+  assert.equal(withRangeNote(hit, ["HYS15"]), hit);                   // outside the range
+  assert.equal(withRangeNote({ text: "AXEC1–AXEC3 recorded it" }, ["AXEC2"]).text.split("\n")[0], '(This passage names AXEC2 within the range "AXEC1–AXEC3".)');
+});
+
+test("every instrument at a place or on a node, from the designators", async () => {
+  const { placeDesignators } = await import("../src/helpers.js");
+  const ids = { "RS03AXBS-LJ03A-09-HYDBBA302": "a", "RS03AXPS-PC03A-4A-CTDPFA303": "b", "RS03CCAL-MJ03F-05-BOTPTA301": "c",
+    "RS01SLBS-LJ01A-05-HPIESA101": "d", "CE04OSPS-PC01B-05-ZPLSCB102": "e", "AXCC1": "f" };
+  assert.deepEqual(placeDesignators("Which instruments are at Axial Base?", ids).sort(), ["RS03AXBS-LJ03A-09-HYDBBA302", "RS03AXPS-PC03A-4A-CTDPFA303"]);
+  assert.equal(placeDesignators("what sensors are deployed at axial", ids).length, 3);
+  assert.deepEqual(placeDesignators("Which instruments are connected to PC01B?", ids), ["CE04OSPS-PC01B-05-ZPLSCB102"]);
+  assert.deepEqual(placeDesignators("What is the depth of the CTD at Axial Base?", ids), []);
+});
+
+test("an asset record asked for by its station code says which station it is", async () => {
+  const { stationDesignators, withStationName } = await import("../src/helpers.js");
+  const ids = JSON.parse(await readFile(new URL("../src/instrument_ids.json", import.meta.url), "utf8"));
+  for (const [station, refdes] of [["AXAS1", "RS03ASHS-MJ03B-06-OBSSPA301"], ["HYS12", "RS01SUM1-LJ01B-07-OBSSPA102"]]) {
+    const named = stationDesignators(`What is the serial number of ${station.toLowerCase()}?`, ids);
+    assert.equal(named.get(refdes), station, station);
+    const hit = withStationName({ chunk_id: `ooi_assets_${refdes}`, text: `${refdes} is the seismometer.` }, named);
+    assert.match(hit.text, new RegExp(`^\\(This is the record of station ${station}, OO\\.${station} on EarthScope: ${refdes}\\.\\)\\n${refdes} is`));
+    assert.equal(withStationName({ chunk_id: `ooi_assets_calibration_${refdes}`, text: "c" }, named).text.split("\n")[1], "c");
+  }
+  const other = { chunk_id: "ooi_assets_RS03CCAL-MJ03F-05-BOTPTA301", text: "t" };
+  assert.equal(withStationName(other, stationDesignators("serial of AXAS1", ids)), other);   // not the station's record
+  assert.equal(stationDesignators("serial of the BOTPT at Central Caldera", ids).size, 0);
 });

@@ -154,17 +154,21 @@ build can be retained for rollback. Current normalized outputs live under
 |---|---|---|---|
 | `Arcada` | `chunks.jsonl` | documents, entities, relationships, source document | rebuild from pinned repository snapshot |
 | `Literature` | `chunks.jsonl` | works, citation occurrences, authors/topics, glossary | rerun literature acquisition and graph build |
+| `LiteratureFullText` | `chunks.jsonl` (a retrieval layer) | papers, passages, site/instrument mentions | `build_fulltext_corpus.py` from the full-text cache |
 | `Websites` | `chunks.jsonl` | pages, figures, links, entities | recrawl public sites and repackage |
 | `Instruments` | `chunks.jsonl` | instruments, types, sources, infrastructure | rebuild after upstream corpus changes |
 | `coszo` | `graphrag/chunks.jsonl` | PDF sources, documents, pages, figures, entities | rebuild from document inbox/originals |
 | `Datasheets` | `graphrag/chunks.jsonl` | PDF sources, pages, figures, products | rebuild from document inbox/originals |
 | `Figures` | `graphrag/chunks.jsonl` | image sources, visual records, entities | rebuild after adding curated images/descriptions |
-| `StationMetadata` | `chunks.jsonl` | stations, channel epochs, source documents | rebuild from StationXML |
+| `StationMetadata` | `chunks.jsonl` | stations, channel epochs, source documents | `build_station_metadata.py` (EarthScope StationXML) |
+| `OOIAssetManagement` | `chunks.jsonl` | instruments, deployments, cruises, calibrations | `build_asset_metadata.py` (OOI asset-management) |
 | `QAQC` | `graphrag/chunks.jsonl` | capabilities, HITL notes, tool manifest | live public plot lookup; optional plot generation |
 | `Nereus` | `graphrag/chunks.jsonl` | RCA entities, observations, notes, telemetry | live allowlisted GraphQL with snapshot fallback |
 | `AxialEarthquakes` | `graphrag/chunks.jsonl` | summaries, figures, sources; full events in runtime DB | live daily/event/figure queries plus snapshot |
 | `COSZOHub` | `chunks.jsonl` | repositories, tools, metrics, diagnostics, artifacts | live rescan of growing output directories |
 | `PIPortal` | `chunks.jsonl` | PI instruments, physical sites, download endpoints, tools, routing policy | corpus-first availability answer; user-invoked live browse/download |
+| `DataRecipes` | `chunks.jsonl` | one download recipe per instrument, its routes and their services; one overview per instrument type | `build_data_recipes.py --refresh`, then `test_recipes.py` in the sandbox |
+| `TaskRecipes` | `chunks.jsonl` | one recipe per task (its steps, a tested script, what to change, pitfalls, the instruments it works for, its sources) | `build_task_recipes.py --test` in the same sandbox |
 
 The `manifest.json` in each collection is authoritative for the node files,
 edge file, embedding input, record counts, source revision, and known
@@ -182,6 +186,58 @@ placeholder PI rows were assigned unique graph IDs and documented repairs;
 none of the source rows was discarded. The native snapshot, catalogs,
 embeddings, MiniSearch index, README, and license are kept under
 `src/arcada_pipeline/source_snapshot/` for provenance.
+
+**EarthScope station correction.** Arcada gives all 14 OO EarthScope stations
+one template: broadband (or high-frequency) with BHZ, BHN and BHE. EarthScope's
+channel metadata shows eight short-period Güralp CMG-6TF stations (AXAS1,
+AXAS2, AXEC1, AXEC3, AXID1, HYS11, HYS12, HYS13) with EH/SH channels, five
+broadband CMG-1T stations (AXBA1, AXCC1, AXEC2, HYS14, HYSB1), and the AXCC2
+tiltmeter, closed on 2021-08-27. The build rewrites only those 28 rows'
+Description and Channels lines from `src/arcada_pipeline/earthscope_stations.json`,
+a dated snapshot made by `refresh_earthscope_stations.py`, and records each
+original text hash in `source_row_repair` and `build_audit.json`.
+
+**Corrections from independent sources.** Arcada was a preliminary database,
+not double checked. `audit_arcada.py` checks it against sources it did not
+produce and writes `corrections.json`, which the build applies, keeping each
+row's original text hash and listing every change in `build_audit.json`
+(433 rows):
+
+- Titles: nine papers take the publisher's title from the literature catalog
+  (PDF imports cut titles at ~100 characters; one repeated its title, one
+  carried a footnote marker).
+- Abstracts: two papers carried another paper's abstract (the autoencoder
+  imagery paper, 10.1002/rob.21961, a COVIS paper's, with its keywords; the
+  Axial tsunami paper, 10.1029/2020GL087372, an AMOC review's) and take their
+  own, from their first page. Two Frontiers papers whose first chunk is PDF
+  front matter are led by the publisher's abstract.
+- Paper-to-instrument links: the "Relevant instruments" lists were assigned by
+  keyword (a sonar keyword linked every ASHES instrument; the tsunami and
+  imagery papers carried the same list). A link is kept only where the paper's
+  own text (its Arcada chunks and its full text) names the instrument by an
+  unambiguous code, or names its type and site in one passage; instruments the
+  text names by code are added. 709 links were removed across
+  109 papers; 83 remain.
+- Instruments: positions over 1.5 km from their OOI site and depths over 20 m
+  off take OOI's site pages (63 records). All 30 Axial
+  profiler instruments sat 21 km away near the International District; the
+  Slope Base profilers 2 km and International District 2 2.5 km off;
+  International District 1 was at 1,555 m (1,516 m). A profiler's Depth line
+  says where it is (the 200 m platform; the profilers move through the water
+  column), while `depth_m` stays the site's water depth, as the atlas reads it.
+  The DAS experiments' placeholder position (45.0, -128.0) is cleared.
+- Site pages and guides: the three site-context records held only the OOI
+  website's navigation menu, cut before the page's text; each now says what it
+  is (the page's text is in the Websites collection). The seismic guide's
+  station list (HYSB1 is at Oregon Slope Base) and sample rates (HH* 200 Hz,
+  EH*/SH* at the short-period stations) follow EarthScope's metadata; the PI
+  portal guide's folders (2021 DAS OptaSense and Silixa, 2025-26 MultiDAS and
+  OptoDAS, SCPR) and layouts follow the PI portal audit.
+
+Not changed: Southern Hydrate Ridge Summit's 775 m (OOI's page gives 772, 775
+and 811 m), a historical deep-profiler designator absent from today's
+inventory, two papers without a DOI, and the M2M guide's method for
+deep-profiler streams, which no local source confirms or contradicts.
 
 **Normalization and chunking.** Original Arcada chunk text and its overlapping
 paper boundaries were preserved rather than rechunked. IDs were namespaced,
@@ -202,7 +258,7 @@ the original source metadata remain attached.
 **Validation.** The build checks that all 802 rows are retained, IDs are unique,
 relationship endpoints resolve, each document has contiguous chunks, chunk
 text is nonempty, placeholders and HTML are removed, and every Markdown review
-copy exists. Current output: 260 documents, 802 chunks, 69 entities, and 3,211
+copy exists. Current output: 260 documents, 802 chunks, 71 entities, and 2,528
 relationships. Builder: `src/arcada_pipeline/build_arcada_graph.py`.
 
 ## Literature
@@ -269,6 +325,73 @@ without a separate reviewed corpus rebuild. The read-only
 network request. Code: `src/literature_fulltext/`; registration:
 `data/Literature/tool_manifest.json`.
 
+## Literature full text (a retrieval layer)
+
+`data/LiteratureFullText` is built by `src/literature_fulltext/build_fulltext_corpus.py`
+from the validated full-text cache: 301 papers (174 supplied under license,
+the rest open access), 15,332 page-level passages. Reference-list pages and
+fragments under 40 words are left out (3,265 and 4,276 pages). Each paper keeps
+its literature-catalog ID and DOI link, so a passage cites the same source, by
+the same number, as the paper's abstract.
+
+It is a layer, not a peer of the other collections. The search leaves any
+`*_fulltext` collection, and any chunk marked `retrieval_layer`, out unless a
+request names it (`migrations/003_retrieval_layers.sql`, `004_paper_passages.sql`).
+RCA Information's 18 full-text papers keep one chunk each in the main search;
+their other 475 chunks are marked as layer passages at normalization
+(`src/graphrag_runtime/retrieval_layers.py`), so one long paper no longer fills
+a literature answer's evidence. When the main evidence holds a paper, the
+Worker asks `paper_passages` for that paper's passages only (by DOI or catalog
+ID, the passage's `paper_keys`), ranked by the question's meaning and by its
+words weighted by how rare they are among those passages. A paper the evidence
+only names by DOI (an OOI page adapted from a paper) is searched too, and a
+question asking two things is searched part by part. The Worker skips passages
+that mostly repeat the evidence (a first page restating the abstract) and keeps
+four passages a paper and eight in all (a lone paper may take all eight), after
+the main evidence and in 11,000 characters of their own; with passages, the
+main evidence gets 12,000 characters (18,000 without). The prompt so stays near
+26,000 characters, about 5,800 tokens: Groq's free tier refuses any request
+over 8,000 tokens a minute, and the earlier 34,000-character prompts (7,700
+tokens) were refused every time. Five passages instead of eight missed two
+full-text facts. The builder strips publisher download stamps (Wiley, Science,
+GeoScienceWorld) from the passages. PDF text is extracted in reading order
+(`pdftotext` without `-layout`): `-layout` kept two-column pages' columns side
+by side, so every line spliced the left column into the right;
+`reextract_pdfs.py` re-extracts the cache. On all 33 literature eval questions
+with GPT-5.4 mini, every asked fact (79 of 79) is answered.
+
+Map: each paper carries `places`, the atlas sites (or reference designators)
+its passages name most, specific sites first; a paper on Axial or Hydrate Ridge
+as a whole is placed at the summit caldera or Southern Hydrate Ridge. The
+Worker adds them to the paper's hits, where the map finds site names.
+
+Papers that used a sensor ("which papers used AXEC1 and AXEC2?"): no abstract
+names a sensor, and RCA Information's `LINKS_INSTRUMENT` edges are not usage
+(they link 79 papers to AXEC2, among them an imagery paper and a DAS paper,
+where the full text of nine names it). The answer rests on the papers' own
+text. Passages `MENTIONS` the OO seismic stations by station code (167 edges,
+`EARTHSCOPE-OO-AXEC2`) as well as the sites, systems and reference
+designators. The Worker finds the instrument records the question names (its
+codes, its acronyms such as BOTPT, else the type asked), takes the codes papers
+write (station code, reference designator, instrument code such as CTDPFB304,
+node such as MJ01A, a title acronym such as COVIS), and asks
+`graphrag_api.papers_naming` (`migrations/005_papers_naming.sql`) for the
+papers whose full text names them, by whole word, one best passage each. It
+adds passages found by the instrument's name, which must name the place the
+question gives. The model separates papers that used the instrument's data
+from papers that only mention it.
+
+Passages are never shown to readers. The Worker sends no excerpt for any paper
+(abstract or full text); the answer cites the paper, whose DOI link leads to
+the full text. It may use the paper's own wording.
+
+Graph: each paper `HAS_FULLTEXT_PASSAGE` its passages, and a passage `MENTIONS`
+the RCA sites, named systems (COVIS, BOTPT, the Regional Cabled Array) and
+reference designators it names, by literal match only, with the words and page
+on the edge. A caldera or vent-field name counts only where the passage also
+names Axial. The entities carry the names and reference designators other
+collections use, so they resolve across collections by identifier.
+
 ## Websites
 
 **Source and scope selection.** Public content was discovered through WordPress
@@ -313,6 +436,26 @@ and every referenced local Markdown or image file. The crawl and packaging
 method is in `src/website_pipeline/crawl.py`; the coverage audit is in
 `src/website_pipeline/AUDIT.md`.
 
+**Errata.** Where a page misstates the paper it cites, `errata.jsonl` (kept in
+git) replaces the wrong phrase in that chunk with the paper's value. Each entry
+names its chunk, the exact wrong and right text, the authority (title and DOI)
+and the reason. The normalizer and the embedding build both apply them, and the
+build stops if an entry's wrong text no longer appears exactly once in its
+chunk. The corrected chunk's metadata keeps the entry, so the change is
+traceable. There are four entries: the stacked-sills lens spacing on "Discovery
+of the Roots of the Axial Seamount" (Carbotte et al., 2020: 300–450 m, not
+400–500 m), and the Southern Hydrate Ridge plume height on "Explosive Bubble
+Plume Emissions" (Philip et al., 2016: plume tops at 320–620 m below sea level
+over seeps at about 780 m, not ~480 m above the seafloor), and the Axial Base
+shallow profiler mooring's parts on its own site page, which repeats the Slope
+Base mooring's codes (SF01A, PC01A) where its instrument table and OOI's
+vocabulary give SF03A and PC03A, and the International District 2 page's
+sentence on its neighbour, which calls it International District 2 and ASHES
+where OOI's vocabulary puts MJ03C at International District 1 (International
+District 2 is on MJ03D, ASHES on MJ03B). The answer prompt
+also labels evidence as scientific literature or website, and prefers the
+literature where they disagree.
+
 ## Instruments
 
 **Source and reconciliation.** The inventory compiles instrument-level facts
@@ -336,9 +479,57 @@ totals and website descriptions are both preserved when their scopes differ;
 the Oregon Shelf APG and current-meter rows remain explicitly
 workbook-specified. The PI portal audit added the previously missing MARUM
 CTD-DO instrument `CTDPFA110` and corrected A-0-A source/alias metadata while
-preserving its established graph ID. Current output: 168 instruments, four
-infrastructure records, 70 entities, 28 sources, 168 chunks, and 1,037
-relationships.
+preserving its established graph ID. Arcada catalogs only RS sites, so the
+Coastal Endurance cabled benthic experiment packages the RCA powers are added
+from the archived official OOI site inventories (`OOISiteInventory/`): the
+Oregon Offshore package (CE04OSBP, off PN1C, nine instruments) and the Oregon
+Shelf package (CE02SHBP, off PN1D, eleven), each with OOI's depth, node, and
+make and model, at the platform position OOI ERDDAP publishes, with record
+status `official_inventory_instance`. The planned COSZO Oregon Offshore and
+Oregon Shelf instruments remain separate records; the Oregon Shelf package
+shares its location, "Oregon Shelf", with the planned station on the same spot.
+Their names follow the RCA's own records ("3D Current Meter", "Broadband
+Hydrophone", "pH Sensor"), with OOI's class wording kept as an alias. Two
+current RCA instruments that OOI publishes data for but Arcada predates are
+added with status `ooi_data_instance` (OOI asset management, ERDDAP): the Axial
+shallow profiler's replacement vertical ADCP `VADCPB301` (August 2024) and the
+International District fluid sampler's temperature probe `D1000A301`, each at
+the position of the Arcada record on its platform port. The OOI page's
+`RS01SBPD-DP01A-03-FLNTUA104` is kept as an alias of Arcada's `04-FLNTUA104`.
+Each record on a node the site inventories list says what it is mounted on,
+from the inventory's node column (a record the page no longer lists takes its
+node's): a profiler mooring's fixed 200 m platform (PC01A, PC03A) and moving
+shallow profiler (SF01A, SF03A) hold instruments that otherwise share a name
+("Shallow Profiler CTD Profiler"), and the deep profilers and seafloor junction
+boxes are named the same way, each with a few words from OOI's site pages on
+whether it moves.
+Instruments OOI asset management lists that no other source catalogues are
+added from it with status `ooi_asset_instance`, named as it names them (with
+the RCA's own class wording, OOI's kept as an alias), at their latest
+deployment's position and water depth: the Oregon Offshore cabled shallow and
+deep profiler moorings the RCA powers (CE04OSPS, 16; CE04OSPD, 5) and the
+Central Caldera's Pinnacle ADCP `PADCPA301` and acoustic transponders
+`FETCHA301`. A code on the port of a catalogued instrument of the same class
+(the Oregon Offshore package's test hydrophone `HYDBBA110`) is that
+instrument's alias instead.
+
+**Every ID an instrument goes by.** Each record lists, as aliases, every other
+ID the corpus names it by, so that a record citing any of them reaches it: the
+reference designator OOI asset management and Nereus use where it differs from
+the record's (a PI instrument catalogued by its bare code, `CTDPFA110` or
+`PI-CAMPIA101`; a page's spelling, `SCPRAAA301` for `SCPRAA301`, A-0-A's
+`AOABPA301` for `A0ABPA301`), matched by instrument code at the same site; an
+OBS's reference designator on its EarthScope station, the station nearest its
+latest deployment (all within 26 m, one to one); a COSZO station's EarthScope
+name on each instrument it holds; and each reference designator without its
+port. The map indexes them all, and a reference designator no sensor carries
+(a profiler's engineering stream) stands for its node's site. Of the 392
+records in the asset-management, Nereus, inventory, station and RCA
+Information collections that name one instrument in their title, all reach
+that instrument on the map (385) or, for the engineering streams and two
+instruments only Nereus lists, their site (7).
+Current output: 213 instruments, four infrastructure records, 78 entities,
+38 sources, 213 chunks, and 1,448 relationships.
 
 **Validation.** The builder checks ID and endpoint integrity, one chunk per
 instrument, retention of all 120 Arcada instrument/deployment records, all 25
@@ -435,24 +626,77 @@ Builder: `src/figures_datasheets_pipeline/build_figures_graph.py`.
 
 ## Station metadata
 
-**Source and normalization.** Nineteen OOI StationXML files were parsed into
-station records and channel-epoch records. Raw XML is archived under
-`source_material/stationxml`. Station and channel fields retain network,
-station, location, channel code, start/end epoch, coordinates, orientation,
-sample rate, sensor description, instrument sensitivity, units, source file,
-and source hash.
+**Source and normalization.** The RCA stations' (AX*, HY*) channel-level StationXML comes from EarthScope's FDSN
+station service, saved under `source_material/stationxml/earthscope`; the four COSZO stations (CZ*) keep the COSZO
+and Nanometrics StationXML in `source_material/stationxml`. `src/data_maintenance/build_station_metadata.py` rebuilds
+the collection (`--refresh` fetches EarthScope again). Station and channel fields retain network, station, location,
+channel code, start/end epoch, coordinates, orientation (azimuth, dip), sample rate, sensor description, instrument
+sensitivity, units, source file, and source hash. The first build (until 2026-10-23) used 2017 StationXML that held
+only some stations' pressure and tilt channels, so no seismometer channel, sensor or azimuth was in the corpus.
 
 **Deduplication and chunking.** Repeated channel epochs are merged only when
 network, station, location, channel, start time, and end time are identical;
-all contributing source IDs remain attached. The structured layer contains 10
-stations and 388 channel epochs. One summary chunk per station lists its
-location, channel codes, epoch count, and sensor descriptions. Detailed
+all contributing source IDs remain attached. The structured layer contains 18
+stations and 663 channel epochs. One summary chunk per station lists, for each period its channels ran together,
+the sensor, channels with sample rates, and which horizontal components point where. One more chunk sets out every
+station's seismometer orientation for questions across the network that no single station's chunk answers: which
+seismometers are misoriented (not aligned with north; misaligned, rotated and an orientation or alignment issue mean
+the same, and the recorded azimuth rotates their data back), and, apart from that, which have inconsistent orientation
+metadata, azimuths one sensor cannot have (its channels at different azimuths, or a north and east channel of one band
+not 90° apart). AXID1 and HYS11 list their EHN channel at 0° and their other north
+channels at 35°, as EarthScope gives them. One sensor records all of a station's channels, so this is inconsistent
+metadata, not two orientations (HYS11's EHE is at 125°, which puts its EHN's 0° out of line); the chunks keep each
+channel's value and say so. Detailed
 channel values remain atomic in `channels.jsonl`.
 
 **Graph construction.** Stations and channels become 398 entity nodes, with a
 `CHANNEL_OF` edge for each channel epoch. Source-document nodes record the
 archived XML and SHA-256. The normalizer is part of
 `src/data_maintenance/clean_data_folder.py`.
+
+## OOI asset-management
+
+**Source.** OOI's public asset-management repository on GitHub (sparse clone in
+`source_material/repositories/asset-management`, commit `279ace5`, 2026-10-20): the deployment sheets of the RCA's
+cabled sites (`RS*`, `CE02SHBP`, `CE04OSBP`, `CE04OSPS`, `CE04OSPD`), the asset records (make, model, serial number,
+firmware), the cruise list, the vocabulary, and the calibration files of every sensor those deployments name.
+`src/ooi_asset_management/build_asset_metadata.py` builds the collection; its README gives the clone commands.
+
+**Records.** 166 instruments, 1,413 deployments and 25 nodes. Each instrument's chunk gives its make and model, every
+deployment (dates, sensor asset, serial number, firmware, deploy and recovery cruise, position, depth) and when it
+was last recovered; a second chunk gives the calibration coefficients in force for each deployment (the sensor's
+latest calibration dated on or before the deployment's start; long arrays are summarized). Summary chunks answer
+questions across instruments: each type's instances by make and model, each site's instruments by how often they
+were redeployed, each year's cruises with what they deployed and recovered, and depth bands. OOI seldom records a
+recovery cruise; a deployment that ended during a cabled-array cruise is said to have been recovered on it, marked
+as inferred. Firmware is recorded for 8 of the 369 sensor assets, so most records say it is not recorded.
+
+**Timelines and nodes.** Each instrument chunk opens with its changes over time: each deployment against the one
+before (sensor and serial, make, model and firmware, node box, calibration, position, depth, days out of the water).
+Each node (junction box, profiler pod or platform, deep-profiler vehicle) has a chunk with the asset and serial on it
+over time, from the node.uid of the instruments deployed on it. Four node assets are on two nodes at once for more
+than 30 days in OOI's sheets; both nodes' chunks say so.
+
+**Serial numbers from other sources.** Papers, web pages and documents give serial numbers OOI does not: the
+cabled SCPR's gauges (Paroscientific 44.4K SN 136576 and 46K SN 132123; Sasagawa et al. 2023), SCPR unit 001's gauges
+at Axial in 2013-2014 (410K SN 116504 and 118710; Sasagawa et al. 2016, Sasagawa and Zumberge 2013), the A-0-A's
+transducers (the OOI page prints SN136580 for both), the 2017 change-out of Axial Base's LJ03A (SN011 and SN007, a
+VISIONS'17 blog) and a COSZO test record's medium-power junction box 024. They are curated in
+`src/ooi_asset_management/source_serials.json` with the exact quotes; the build checks each quote against its corpus
+chunk. Each is its own chunk cited to its own source. Nereus's asset serials were compared and agree with OOI for
+141 of the 144 assets both list (the other three are blank in OOI), so they add nothing.
+
+**Retrieval.** These few hundred chunks rank below web pages on the same instrument, and search's lexical half does
+not match hyphenated reference designators. The builder writes a directory (`src/atlas_worker/src/asset_directory.json`)
+that the Worker bundles; a question about serial numbers, deployments, recoveries, cruises, calibrations, makes or
+depth gets the named instrument's chunks, or the type, site, cruise-year or depth chunks, by id (`/v1/chunks`,
+migration 006) at the head of its evidence. A place named without a platform means its seafloor instrument when it
+has one ("the Axial Base CTD"); the profilers' are asked for as the shallow or deep profiler's.
+
+**Catalog mismatches.** Thirteen reference designators in the instrument catalog, all from RCA Information, are not
+in OOI asset-management, among them `RS03AXBS-LJ03A-12-HYDLFA301` (OOI: `RS03AXBS-MJ03A-05-HYDLFA301`),
+`RS03ASHS-MJ03B-15-OBSSPA301` (OOI: `RS03ASHS-MJ03B-06-OBSSPA301`), `RS01SBPD-DP01A-03-FLCDRA104` and `-04-FLNTUA104`
+(OOI: `…102`), and BOTPTs at Axial Base and Southern Hydrate Ridge that OOI does not list.
 
 ## QA/QC
 
@@ -714,6 +958,55 @@ python3 src/coszo_hub_tools/build_pi_portal_graph.py \
   --output data/PIPortal
 ```
 
+## Data download recipes (`data/DataRecipes`)
+
+One record per instrument the atlas maps (171 recipes), giving the easiest way to get its data and then
+the other ways, each with the facts a script needs, read from the services themselves on
+2026-10-27, and a Python script: EarthScope FDSN for seismometers and low-frequency
+hydrophones (19, closed stations included: AXCC2's SCTA, 2018-2021); the OOI raw-data archive for the original
+files (99: broadband hydrophone MiniSEED, camera stills and video, sonar); OOI ERDDAP
+for processed tables with QARTOD flags (93, with every variable's name and units and the
+sampling a one-day request measured); OOI's Gold Copy THREDDS for every sample of every stream
+(110, read through OPeNDAP, so an hour of a deployment-long file arrives in seconds);
+the RCA PI data portal (26 directories, crawled to their newest files); FETCH on GitHub;
+and OOI M2M, which needs an account and queues each request, given as a script only where no public route has the
+data (12: none of them is in ERDDAP, the Gold Copy or the PI portal). Where the Gold Copy has an instrument,
+its recipe says the date its newest file ends instead of pointing to M2M. Every script was run in a sandbox (`src/data_recipes/test_recipes.py`: a fresh
+container per recipe with no host folder and a 1.5 GB work folder) for a short window of its data; a route that
+fails is left out and one that passes says when. Routes whose files exceed 1 GB (the HD camera's 14 GB videos, the
+2021 DAS) are not run and say so. Names read from remote listings are kept only when plain, and enter scripts through
+`repr()`. Ask Atlas fetches an instrument's recipe for a download question (`recipe_ids.json`, every ID the instrument
+goes by) and writes one script for the asked timeframe from its code; recipes are kept out of general search results.
+Each instrument type also has an overview record (31), listing every instrument of the type with its place, what it
+is mounted on (seafloor junction box, the 200 m platform, a profiler), its depth and its easiest route with the
+dataset ID, and naming one recipe as its example: a download question that names a type and no place ("how do I
+download oxygen sensor data?") gets the overview and the example's recipe.
+An EarthScope script converts counts to the channel's physical units: ground velocity for a seismometer, acceleration
+for an accelerometer, pascals for a hydrophone, with a pre-filter from the channel's own response (its flat band, below
+Nyquist) and no water level, since dividing by the response where it is tiny blows up noise.
+Builder: `src/data_recipes/build_data_recipes.py`.
+
+## Task recipes (`data/TaskRecipes`)
+
+One record per task a question may ask code for (seventeen: an earthquake's waveform with the response removed and a
+bandpass filter; a seismometer's noise PSD; STA/LTA detection compared with the Axial catalog; a calibrated hydrophone
+spectrogram; Axial's uplift from the bottom pressure instruments; a shallow profiler's CTD section and T-S diagram; a
+time series without QARTOD-failed samples, with daily means; an ADCP's currents against depth; when EarthScope
+channels have data, from MUSTANG's daily metrics or the data; when an ERDDAP instrument's variables have data; many
+earthquakes at many stations saved as MiniSEED, StationXML and SAC with a record section; BOTPT pressure de-tided
+hour by hour from the Gold Copy's 15-s means; a station's channels, epochs, orientations and responses; fibre-optic DAS
+converted to strain or strain rate; an Axial BOTPT's tilt with its relevels taken out; a seafloor point current meter's
+cleaned currents and tides; which ASHES vent thermistors are warm and how they follow the tide): what the script does, its steps and why each is there, a Python script, what to change in it for
+another instrument or time, its pitfalls, the instruments it works for (the seismometer stations and their channels,
+from EarthScope) and its sources (ObsPy's documentation, and the paper a value comes from, such as the 4-50 Hz band
+Waldhauser et al. 2020 use for Axial microearthquakes). Each script was run in the download recipes' sandbox, and
+checked by eye on a real event (the horizontals' rotation to true north against a rotation by the StationXML
+azimuths, at misoriented AXEC1); a task whose script has not passed is left out. Ask Atlas fetches a task's recipe
+for a request for code whose words name the task and its instruments (`task_recipes.json`), with the download recipe
+of the station it names, and writes the script from the recipe's, changing only what the recipe says to change. Each
+source in a recipe's Sources line is cited on its own.
+Builder: `src/task_recipes/build_task_recipes.py`.
+
 ## Network-information exclusion
 
 The ingestible corpus retains public source URLs because they provide
@@ -794,7 +1087,7 @@ For future additions, use this sequence:
 
 | Collection | Files | JSONL rows |
 |---|---:|---:|
-| Arcada | 269 | 4,343 |
+| Arcada | 268 | 3,662 |
 | AxialEarthquakes | 58 | 21,968 |
 | COSZOHub | 34 | 76,489 |
 | Datasheets | 764 | 3,629 |

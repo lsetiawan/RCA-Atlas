@@ -15,7 +15,34 @@ describe("SensorDetail", () => {
       String(url).includes("/status/") ? { refdes: "R", status: "OPERATIONAL", data: { code: "OK", checkedAt: "2026-09-23T11:58:00Z" }, evidenceMode: "live", source: "Nereus" }
         : { variables: [], coverage: {} } })));
     render(<SensorDetail sensor={b.sensorById["base-ctd"]} bundle={b} onBack={() => {}} />);
-    await waitFor(() => expect(screen.getByText(/Operating · checked live/)).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByText("Operating, per Nereus · its data check was good at Sep 23, 2026, 11:58 UTC")).toBeInTheDocument());
+  });
+  it("a failed instrument whose data Nereus does not check says so, with no live data check claimed", async () => {
+    vi.stubGlobal("fetch", vi.fn(async url => ({ ok: true, status: 200, json: async () =>
+      String(url).includes("/status/") ? { refdes: "R", status: "FAILED", data: { code: "UNMONITORED", checkedAt: "2026-11-16T21:00:00Z" }, evidenceMode: "live", source: "Nereus" }
+        : { variables: [], coverage: {} } })));
+    render(<SensorDetail sensor={b.sensorById["base-ctd"]} bundle={b} onBack={() => {}} />);
+    await waitFor(() => expect(screen.getByText("Failed, per Nereus · Nereus does not check its data")).toBeInTheDocument());
+    expect(screen.queryByText(/checked live|UNMONITORED/)).toBeNull();
+  });
+  it("a sensor Nereus does not track shows its newest ERDDAP reading instead of an unknown status", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => ({ ok: true, status: 200, json: async () => ({ refdes: "x", status: null, evidenceMode: "data_age",
+      basis: "erddap", latestAt: new Date(Date.now() - 3600e3).toISOString(), source: "OOI ERDDAP" }) })));
+    render(<SensorDetail sensor={b.sensorById["base-ctd"]} bundle={b} onBack={() => {}} />);
+    await waitFor(() => expect(screen.getByText(/^Data through .* UTC · OOI ERDDAP · not tracked by Nereus$/)).toBeInTheDocument());
+  });
+  it("recent ERDDAP readings make a sensor Nereus does not track read as operating", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => ({ ok: true, status: 200, json: async () => ({ refdes: "x", status: "OPERATIONAL", evidenceMode: "data_age",
+      basis: "erddap", latestAt: "2026-10-21T03:24:00Z", source: "OOI ERDDAP" }) })));
+    render(<SensorDetail sensor={b.sensorById["base-ctd"]} bundle={b} onBack={() => {}} />);
+    expect(await screen.findByText("Operating · data through Oct 21, 2026, 03:24 UTC · OOI ERDDAP")).toBeInTheDocument();
+  });
+  it("old QA/QC plots read as degraded", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => ({ ok: true, status: 200, json: async () => ({ refdes: "x", status: null, evidenceMode: "data_age",
+      basis: "qaqc", latestAt: "2024-06-17T13:05:00Z", source: "RCA QA/QC" }) })));
+    render(<SensorDetail sensor={b.sensorById["base-ctd"]} bundle={b} onBack={() => {}} />);
+    const line = await screen.findByText("QA/QC plots updated Jun 17, 2024 · not tracked by Nereus");
+    expect(line).toHaveClass("degraded");
   });
   it("falls back to the snapshot when the gateway is down", async () => {
     vi.stubGlobal("fetch", vi.fn(async () => { throw new TypeError("Failed to fetch"); }));
@@ -28,6 +55,16 @@ describe("SensorDetail", () => {
     await waitFor(() => expect(screen.getByText("Waveform available · EarthScope checked live")).toBeInTheDocument());
     expect(fetch).toHaveBeenCalledWith(expect.stringContaining("/waveform/OO.AXCC1/health"), expect.anything());
   });
+  it("names the lower-rate channel shown when the high-rate one is stalled", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => ({ ok: true, status: 200, json: async () => ({ recording: true, station: "OO.AXCC1", channel: "MHZ", requestedChannel: "HHZ", rate: 8, delayMinutes: 2 }) })));
+    render(<SensorDetail sensor={b.sensorById["axcc1"]} bundle={b} onBack={() => {}} />);
+    await waitFor(() => expect(screen.getByText("Waveform available on MHZ (8 samples/s); no recent HHZ at EarthScope · EarthScope checked live")).toBeInTheDocument());
+  });
+  it("says how far EarthScope's archive trails real time instead of reporting no waveform", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => ({ ok: true, status: 200, json: async () => ({ recording: true, station: "OO.AXCC1", channel: "HHZ", delayMinutes: 83 }) })));
+    render(<SensorDetail sensor={b.sensorById["axcc1"]} bundle={b} onBack={() => {}} />);
+    await waitFor(() => expect(screen.getByText("Waveform available · EarthScope archive 83 min behind · EarthScope checked live")).toBeInTheDocument());
+  });
   it("lists every access route with its how-to", () => {
     vi.stubGlobal("fetch", vi.fn(async () => ({ ok: true, status: 200, json: async () => ({}) })));
     render(<SensorDetail sensor={b.sensorById["base-ctd"]} bundle={b} onBack={() => {}} />);
@@ -38,6 +75,18 @@ describe("SensorDetail", () => {
     vi.stubGlobal("fetch", vi.fn());
     render(<SensorDetail sensor={b.sensorById["shelf-bpr"]} bundle={b} onBack={() => {}} />);
     expect(screen.getByText(/No live feed/)).toBeInTheDocument();
+    // Said under Live data and as the sensor's one route under Get this data.
+    expect(screen.getAllByText(/available to download through EarthScope once all systems are operational/)).toHaveLength(2);
+    expect(fetch).not.toHaveBeenCalled();
+  });
+  it("points a benchmark's ROV visits to Get this data", () => {
+    vi.stubGlobal("fetch", vi.fn());
+    const bpr = { ...b.sensorById["shelf-bpr"], status: "UNKNOWN", statusGroup: "unknown",
+      access: [{ kind: "ucsd_ascpr", label: "UC San Diego Library", url: "https://library.ucsd.edu/dc/object/bb6529640g",
+        how: "Calibrated absolute seafloor pressure from ROV visits." }] };
+    render(<SensorDetail sensor={bpr} bundle={b} onBack={() => {}} />);
+    expect(screen.getByText(/short ROV visits, one file each/)).toBeInTheDocument();
+    expect(screen.getByText("UC San Diego Library")).toBeInTheDocument();
     expect(fetch).not.toHaveBeenCalled();
   });
   it("names the failed upstream source and retries", async () => {
@@ -48,7 +97,7 @@ describe("SensorDetail", () => {
     render(<SensorDetail sensor={b.sensorById["base-ctd"]} bundle={b} onBack={() => {}} />);
     await waitFor(() => expect(screen.getByText(/Nereus failed: Nereus did not answer in time\./)).toBeInTheDocument());
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
-    await waitFor(() => expect(screen.getByText(/Operating · checked live/)).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByText(/^Operating, per Nereus/)).toBeInTheDocument());
   });
   const statusReply = (status, body) => vi.fn(async () => ({ ok: status < 400, status, json: async () => body }));
   it("404 from Nereus: not tracked live", async () => {
@@ -65,12 +114,12 @@ describe("SensorDetail", () => {
   it("live status without a status word reads Status unknown", async () => {
     vi.stubGlobal("fetch", statusReply(200, { refdes: "R", status: null, data: null, evidenceMode: "live", source: "Nereus" }));
     render(<SensorDetail sensor={b.sensorById["base-ctd"]} bundle={b} onBack={() => {}} />);
-    await waitFor(() => expect(screen.getByText(/^Status unknown · checked live/)).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByText(/^Status unknown, per Nereus/)).toBeInTheDocument());
   });
   it("a Nereus snapshot answer says so and does not claim a live check", async () => {
     vi.stubGlobal("fetch", statusReply(200, { refdes: "R", status: "OPERATIONAL", data: null, evidenceMode: "snapshot", source: "Nereus" }));
     render(<SensorDetail sensor={b.sensorById["base-ctd"]} bundle={b} onBack={() => {}} />);
-    await waitFor(() => expect(screen.getByText("Operating · from Nereus snapshot")).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByText("Operating, from Nereus snapshot")).toBeInTheDocument());
     expect(screen.queryByText(/checked live/)).toBeNull();
   });
   it("works without a site: the back control names where it returns and calls back", () => {

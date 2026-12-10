@@ -12,6 +12,15 @@ class Repository(Protocol):
     def search(self, query: str, embedding: Sequence[float], *, limit: int,
                lexical_weight: float, vector_weight: float,
                collection_ids: Sequence[str]) -> list[dict[str, Any]]: ...
+    def passages(self, query: str, embedding: Sequence[float], *, paper_keys: Sequence[str],
+                 limit: int) -> list[dict[str, Any]]: ...
+    def papers_naming(self, terms: Sequence[str], *, limit: int) -> list[dict[str, Any]]: ...
+
+    def papers_linked(self, terms: Sequence[str], *, limit: int) -> list[dict[str, Any]]: ...
+    def paper_links(self, terms: Sequence[str], *, paper_ids: Sequence[str], predicates: Sequence[str] | None,
+                    rca_only: bool, limit: int) -> list[dict[str, Any]]: ...
+    def papers_by_author(self, surname: str, *, year: int | None, limit: int) -> list[dict[str, Any]]: ...
+    def chunks_by_id(self, collection_id: str, chunk_ids: Sequence[str]) -> list[dict[str, Any]]: ...
     def neighbors(self, seeds: Sequence[dict[str, str]], *, hops: int, limit: int) -> list[dict[str, Any]]: ...
     def route_tools(self, query: str, *, limit: int) -> list[dict[str, Any]]: ...
     def close(self) -> None: ...
@@ -100,6 +109,106 @@ class PostgresRepository:
                 "url": source_url,
             }]
             row["metadata"] = {"node_local_id": row.pop("node_local_id"), "locator": row.pop("locator")}
+            row["collection_label"] = COLLECTION_LABELS.get(row["collection_id"], row["collection_id"])
+            result.append(row)
+        return result
+
+    def passages(self, query: str, embedding: Sequence[float], *, paper_keys: Sequence[str],
+                 limit: int) -> list[dict[str, Any]]:
+        """Full-text passages of the named papers (DOI or document ID), best first, with the papers' map places."""
+        with self._cursor() as cursor:
+            cursor.execute("SELECT * FROM graphrag_api.paper_passages(%s,%s,%s,%s,%s)",
+                           (query, self._vector_type(embedding), list(paper_keys), limit, self.embedding_model))
+            rows = self._dict_rows(cursor)
+        result = []
+        for row in rows:
+            vector_rank, lexical_rank = row.pop("vector_rank"), row.pop("lexical_rank")
+            row["text"] = row.pop("body")
+            row["lexical_score"] = 0.0 if lexical_rank is None else 1.0 / (60.0 + lexical_rank)
+            row["vector_score"] = 0.0 if vector_rank is None else 1.0 / (60.0 + vector_rank)
+            citation_url, chunk_source_url = row.pop("citation_url"), row.pop("source_url")
+            row["citations"] = [{"source_id": row.pop("citation_source_id"), "title": row.pop("citation_title"),
+                                 "url": citation_url or chunk_source_url}]
+            row["metadata"] = {"node_local_id": row.pop("node_local_id"), "locator": row.pop("locator"),
+                               "places": row.pop("places") or []}
+            row.pop("chunk_pk", None)
+            row["collection_label"] = COLLECTION_LABELS.get(row["collection_id"], row["collection_id"])
+            result.append(row)
+        return result
+
+    def chunks_by_id(self, collection_id: str, chunk_ids: Sequence[str]) -> list[dict[str, Any]]:
+        """The collection's chunks with these ids, in the order asked; ids it lacks are left out."""
+        with self._cursor() as cursor:
+            cursor.execute("SELECT * FROM graphrag_api.chunks_by_id(%s,%s)", (collection_id, list(chunk_ids)))
+            rows = self._dict_rows(cursor)
+        result = []
+        for row in rows:
+            row["text"] = row.pop("body")
+            row["score"], row["lexical_score"], row["vector_score"] = 1.0, 0.0, 0.0
+            citation_url, chunk_source_url = row.pop("citation_url"), row.pop("source_url")
+            row["citations"] = [{"source_id": row.pop("citation_source_id"), "title": row.pop("citation_title"),
+                                 "url": citation_url or chunk_source_url}]
+            row["metadata"] = {"node_local_id": row.pop("node_local_id"), "locator": row.pop("locator"),
+                               "places": row.pop("places") or []}
+            row.pop("chunk_pk", None)
+            row["collection_label"] = COLLECTION_LABELS.get(row["collection_id"], row["collection_id"])
+            result.append(row)
+        return result
+
+    def papers_linked(self, terms: Sequence[str], *, limit: int) -> list[dict[str, Any]]:
+        """Papers the literature links tie to the sensor (used or mentioned), each with the link's evidence passage."""
+        with self._cursor() as cursor:
+            cursor.execute("SELECT * FROM graphrag_api.papers_linked(%s,%s)", (list(terms), limit))
+            return self._link_rows(self._dict_rows(cursor))
+
+    def paper_links(self, terms: Sequence[str], *, paper_ids: Sequence[str], predicates: Sequence[str] | None,
+                    rca_only: bool, limit: int) -> list[dict[str, Any]]:
+        """Papers linked to the terms, or the papers' own links, each with its evidence passage."""
+        with self._cursor() as cursor:
+            cursor.execute("SELECT * FROM graphrag_api.paper_links(%s,%s,%s,%s,%s)",
+                           (list(terms), list(predicates) if predicates else None, list(paper_ids), rca_only, limit))
+            return self._link_rows(self._dict_rows(cursor))
+
+    def papers_by_author(self, surname: str, *, year: int | None, limit: int) -> list[dict[str, Any]]:
+        with self._cursor() as cursor:
+            cursor.execute("SELECT * FROM graphrag_api.papers_by_author(%s,%s,%s)", (surname, year, limit))
+            return self._dict_rows(cursor)
+
+    def _link_rows(self, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        result = []
+        for row in rows:
+            row["text"] = row.pop("body")
+            row["score"] = float(row["passages_naming"])
+            row["lexical_score"] = row["vector_score"] = 0.0
+            citation_url, chunk_source_url = row.pop("citation_url"), row.pop("source_url")
+            row["citations"] = [{"source_id": row.pop("citation_source_id"), "title": row.pop("citation_title"),
+                                 "url": citation_url or chunk_source_url}]
+            row["metadata"] = {"node_local_id": row.pop("node_local_id"), "locator": row.pop("locator"),
+                               "places": row.pop("places") or [], "paper_key": row.pop("paper_key"),
+                               "passages_naming": row.pop("passages_naming"), "terms_named": row.pop("terms_named") or [],
+                               "link": {"predicate": row.pop("predicate"), **(row.pop("link") or {})}}
+            row.pop("chunk_pk", None)
+            row["collection_label"] = COLLECTION_LABELS.get(row["collection_id"], row["collection_id"])
+            result.append(row)
+        return result
+
+    def papers_naming(self, terms: Sequence[str], *, limit: int) -> list[dict[str, Any]]:
+        """Papers whose full text names the codes, each by its passage naming them most, most-naming papers first."""
+        with self._cursor() as cursor:
+            cursor.execute("SELECT * FROM graphrag_api.papers_naming(%s,%s)", (list(terms), limit))
+            rows = self._dict_rows(cursor)
+        result = []
+        for row in rows:
+            row["text"] = row.pop("body")
+            row["score"] = float(row["passages_naming"])
+            row["lexical_score"] = row["vector_score"] = 0.0
+            citation_url, chunk_source_url = row.pop("citation_url"), row.pop("source_url")
+            row["citations"] = [{"source_id": row.pop("citation_source_id"), "title": row.pop("citation_title"),
+                                 "url": citation_url or chunk_source_url}]
+            row["metadata"] = {"node_local_id": row.pop("node_local_id"), "locator": row.pop("locator"),
+                               "places": row.pop("places") or [], "paper_key": row.pop("paper_key"),
+                               "passages_naming": row.pop("passages_naming"), "terms_named": row.pop("terms_named") or []}
+            row.pop("chunk_pk", None)
             row["collection_label"] = COLLECTION_LABELS.get(row["collection_id"], row["collection_id"])
             result.append(row)
         return result

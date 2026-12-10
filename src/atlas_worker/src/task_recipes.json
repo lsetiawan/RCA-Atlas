@@ -1,0 +1,128 @@
+[
+ {
+  "chunk_id": "task_earthquake_waveform",
+  "title": "Plot an earthquake's waveform at an OOI seismometer, with the instrument response removed and a bandpass filter",
+  "instruments": "seismometers",
+  "task": "\\b(?:plot\\w*|seismograms?|(?:instrument )?response|band-?pass\\w*|filter\\w*|ground (?:motion|velocity|displacement)|velocity|displacement|acceleration|visuali[sz]\\w*|figures?|graphs?)\\b",
+  "about": "\\b(?:earthquakes?|quakes?|events?|seism\\w*|OBS|AX(?:AS|BA|CC|EC|ID)\\d|HYS\\w*)\\b"
+ },
+ {
+  "chunk_id": "task_seismic_noise_psd",
+  "title": "Compute and plot a seismometer's noise power spectral density (PPSD) over days",
+  "instruments": "seismometers",
+  "task": "\\b(?:psds?|ppsds?|power spectr\\w*|spectral density|spectr(?:um|a|al)|noise|nlnm|nhnm|peterson|microseism\\w*|background)\\b",
+  "about": "\\b(?:earthquakes?|quakes?|events?|seism\\w*|OBS|AX(?:AS|BA|CC|EC|ID)\\d|HYS\\w*)\\b"
+ },
+ {
+  "chunk_id": "task_sta_lta_detection",
+  "title": "Detect earthquakes with an STA/LTA coincidence trigger across OOI seismometers, and compare with the Axial catalog",
+  "instruments": "seismometers",
+  "task": "\\b(?:detect\\w*|triggers?|triggering|sta ?/ ?lta|stalta|short[- ]term average|picks?|picking|picker|(?:count\\w*|find) (?:\\w+ ){0,2}(?:earthquakes|events)|catalog\\w*)\\b",
+  "about": "\\b(?:earthquakes?|quakes?|events?|seism\\w*|OBS|AX(?:AS|BA|CC|EC|ID)\\d|HYS\\w*)\\b"
+ },
+ {
+  "chunk_id": "task_hydrophone_spectrogram",
+  "title": "Plot a calibrated spectrogram of an OOI hydrophone, broadband or low-frequency",
+  "instruments": "hydrophones",
+  "task": "\\b(?:spectrograms?|spectr\\w*|psds?|power spectral density|noise|sound levels?|soundscapes?|listen\\w*|calls?|plot\\w*|figures?|graphs?|visuali[sz]\\w*)\\b",
+  "about": "\\b(?:hydrophones?|acoustic\\w*|sound\\w*|underwater|whales?|ships?|HYDBB\\w*|HYDLF\\w*|LJ0[13][ACD]|PC0[13]A|AXBA1|AXCC1|AXEC2|HYS14|HYSB1)\\b"
+ },
+ {
+  "chunk_id": "task_axial_uplift",
+  "title": "Compute and plot Axial Seamount's uplift (inflation) from the bottom pressure instruments, with uplift rates",
+  "instruments": null,
+  "task": "\\b(?:uplift\\w*|inflat\\w*|deflat\\w*|deformation|deforming|subsid\\w*|depth change|rates?|differential|plot\\w*|figures?|graphs?)\\b",
+  "about": "\\b(?:axial|botpt\\w*|bottom pressure|pressure|bprs?|MJ03[BDEF]|caldera|seafloor depth|volcano)\\b"
+ },
+ {
+  "chunk_id": "task_profiler_ctd_section",
+  "title": "Plot a shallow profiler's CTD as a depth-time section and a T-S diagram",
+  "instruments": null,
+  "task": "\\b(?:sections?|profiles?|t-?s(?: diagram| plot)?|temperature[- ]salinity|stratification|water column|depth[- ]time|hovm\\w*ller|plot\\w*|figures?|graphs?|contour\\w*)\\b",
+  "about": "\\b(?:shallow profilers?|profil\\w*|SF0[13]A|science pod|water column|t-?s diagram|temperature[- ]salinity)\\b"
+ },
+ {
+  "chunk_id": "task_qc_time_series",
+  "title": "Plot an OOI instrument's time series without its QARTOD-failed samples, with daily (or hourly, weekly) means",
+  "instruments": null,
+  "task": "\\b(?:time ?series|daily|hourly|weekly|monthly|averag\\w*|means?|qartod|quality (?:flags?|control)|qc|flag\\w*|clean\\w*|trends?|plot\\w*|figures?|graphs?)\\b",
+  "about": "\\b(?:ctds?|temperatures?|salinity|oxygen|ph|pco2|chlorophyll|fluoromet\\w*|turbidity|nitrate|par|currents?|adcps?|velocity|conductivity|density|pressure|sensors?|instruments?|data ?sets?|erddap|ooi-[a-z0-9-]+)\\b"
+ },
+ {
+  "chunk_id": "task_adcp_currents",
+  "title": "Plot an ADCP's current speed and direction against depth and time",
+  "instruments": null,
+  "task": "\\b(?:currents?|speed|direction|velocit\\w*|flow\\w*|tidal currents?|profiles?|plot\\w*|figures?|graphs?)\\b",
+  "about": "\\b(?:adcps?|acoustic doppler|current profilers?|currents?|ADCP\\w+|VADCP\\w*)\\b"
+ },
+ {
+  "chunk_id": "task_earthscope_availability",
+  "title": "Find when OOI seismometers, hydrophones or other EarthScope channels have data, with daily availability, outages and gaps",
+  "instruments": "seismometers",
+  "task": "\\b(?:availab\\w*|coverage|gaps?|gappy|outages?|down ?time|uptime|missing|complete(?:ness)?|continuous|holdings|(?:had|has|have|with|without) (?:any )?data|data (?:exist|there)|when (?:did|was|were)\\b.{0,40}\\b(?:record\\w*|working|online|offline|running)|which (?:stations?|channels?|hydrophones?|seismometers?)\\b.{0,40}\\b(?:record\\w*|working|online))\\b",
+  "about": "\\b(?:seism\\w*|OBS|accelerometers?|hydrophones?|HDH|HH[ZNE?]|EH[ZNE?]|HN[ZNE?]|channels?|stations?|earthscope|iris|fdsn|mseed|miniseed|AX(?:AS|BA|CC|EC|ID)\\d|HYS\\w*|CZ(?:MID|OFF|OSH|SHF))\\b"
+ },
+ {
+  "chunk_id": "task_erddap_coverage",
+  "title": "Find when an OOI instrument's variables have data on ERDDAP, day by day, with the gaps",
+  "instruments": null,
+  "task": "\\b(?:availab\\w*|coverage|gaps?|gappy|outages?|down ?time|uptime|missing|empty|nan|populated|complete(?:ness)?|continuous|holdings|(?:had|has|have|with|without) (?:any )?data|data (?:exist|there)|when (?:did|was|were|does|do)\\b.{0,40}\\b(?:record\\w*|working|online|offline|running|start\\w*|end\\w*|stop\\w*)|which (?:years?|months?|days?|dates?))\\b",
+  "about": "\\b(?:ctds?|temperatures?|salinity|oxygen|ph|pco2|chlorophyll|fluoromet\\w*|turbidity|nitrate|par|currents?|adcps?|vel3d|conductivity|density|pressure|botpt\\w*|bottom pressure|tilt\\w*|tmpsf|thermistors?|trhph|prest\\w*|data ?sets?|variables?|erddap|ooi-[a-z0-9-]+|(?:RS|CE)\\d\\d[A-Z0-9]{4}-[A-Z0-9]{5}-\\d\\d-[A-Z0-9]{9})\\b"
+ },
+ {
+  "chunk_id": "task_event_waveform_package",
+  "title": "Save the waveforms of a list of earthquakes at several OOI seismometers, response removed and rotated to radial and transverse, with a record section",
+  "instruments": "seismometers",
+  "task": "\\b(?:record sections?|packages?|bundles?|sac(?: files?)?|catalog(?:ue)?s?|teleseism\\w*|distant (?:earthquakes?|events?)|radial|transverse|zrt|stress drops?|receiver functions?|moment tensors?|event windows?|(?:each|every|several|multiple|many|all|these|list of) (?:the )?(?:earthquakes?|events?|quakes?)|(?:M|magnitude) ?\\d(?:\\.\\d)?\\+? (?:or|and) (?:larger|greater|bigger|above|more)|within \\d+ ?km|waveforms? (?:of|for) (?:the )?(?:\\w+ )?(?:earthquakes|events|quakes))\\b",
+  "about": "\\b(?:earthquakes?|quakes?|events?|seism\\w*|teleseism\\w*|broadbands?|short-period|M ?\\d(?:\\.\\d)?|OBS|AX(?:AS|BA|CC|EC|ID)\\d|HYS\\w*)\\b"
+ },
+ {
+  "chunk_id": "task_botpt_detide",
+  "title": "Remove the tides from an Axial BOTPT's bottom pressure and get the seafloor's depth change, hour by hour",
+  "instruments": null,
+  "task": "\\b(?:detid\\w*|de-tid\\w*|tides?|tidal|harmonic|utide|t_tide|godin|constituents?|m2|(?:remove|take out|subtract)\\w* (?:the )?tides?|hourly|15-?s(?:ec\\w*)?|high-rate|raw pressure)\\b",
+  "about": "\\b(?:axial(?! base)|botpt\\w*|bottom pressure|(?<!tidal )(?<!tidal seafloor )pressure|bprs?|nano|MJ03[BDEF]|caldera|seafloor depth|ashes|international district)\\b"
+ },
+ {
+  "chunk_id": "task_prest_detide",
+  "title": "Remove the tides from a tidal seafloor pressure gauge (PREST) and get the de-tided depth, hour by hour",
+  "instruments": null,
+  "task": "\\b(?:detid\\w*|de-tid\\w*|tides?|tidal|harmonic|utide|t_tide|godin|constituents?|m2|(?:remove|take out|subtract)\\w* (?:the )?tides?|hourly|15-?s(?:ec\\w*)?|high-rate|raw pressure)\\b",
+  "about": "\\b(?:tidal|tsunameters?|prest\\w*|paroscientific|quartz|(?:seafloor |bottom )?pressure|axial base|axba1|slope base|hysb1|hydrate ridge|hys14|MJ03A|MJ01A|LJ01B)\\b"
+ },
+ {
+  "chunk_id": "task_station_response",
+  "title": "List an OOI seismic station's channels, epochs, orientations and instrument responses, and explain them",
+  "instruments": "seismometers",
+  "task": "\\b(?:metadata|stationxml|station ?xml|epochs?|sensitivit\\w*|gains?|poles?|zeros|transfer functions?|frequency response|response (?:curves?|functions?|stages?|chain|plots?)|bode|stages?|counts?|units?|channel codes?|orientations?|azimuths?|dips?|oriented|band codes?|datalogger|digiti[sz]er|sensor models?|inventor(?:y|ies)|list (?:the |its )?channels)\\b",
+  "about": "\\b(?:seism\\w*|OBS|accelerometers?|hydrophones?|HDH|BDO|channels?|stations?|earthscope|iris|fdsn|stationxml|AX(?:AS|BA|CC|EC|ID)\\d|HYS\\w*|CZ(?:MID|OFF|OSH|SHF))\\b"
+ },
+ {
+  "chunk_id": "task_das_strain",
+  "title": "Read the RCA's fibre-optic DAS data (2021 OptaSense, 2024 and 2025 OptoDAS) and convert it to strain or strain rate",
+  "instruments": null,
+  "task": "\\b(?:strain(?:[- ]?rates?)?|phase|convert\\w*|waterfall|read\\w*|open\\w*|load\\w*|channels?|gauge lengths?|fin whales?|whale calls?|common[- ]mode|band-?pass\\w*|filter\\w*|packag\\w*|netcdf|hdf5|minutes?|subset\\w*|geolocat\\w*|plot\\w*|figures?|graphs?)\\b",
+  "about": "\\b(?:das|distributed acoustic sensing|fib(?:er|re)(?:[- ]optic)?s?|optodas|optasense|quantx|das2[45]|das ?2021|interrogators?|(?:north|south) cable)\\b"
+ },
+ {
+  "chunk_id": "task_botpt_tilt",
+  "title": "Get an Axial BOTPT's seafloor tilt (LILY), with its relevels and steps taken out, as east and north",
+  "instruments": null,
+  "task": "\\b(?:tilt\\w*|tiltmeters?|lily|relevel\\w*|re-level\\w*|levell?ing|jumps?|steps?|offsets?|x[- ]?tilt|y[- ]?tilt|xtlt|ytlt|tmag|tdir|ccmp|compass|stitch\\w*|east(?:ward)?|north(?:ward)?|hourly|daily|averag\\w*|plot\\w*|figures?|graphs?)\\b",
+  "about": "\\b(?:axial|botpt\\w*|bottilt\\w*|lily|MJ03[BDEF]|caldera|ashes|international district|seafloor tilt)\\b"
+ },
+ {
+  "chunk_id": "task_vel3d_currents",
+  "title": "Get a seafloor point current meter's (VEL3D: MAVS or Vector) currents, cleaned, with tides and subtidal flow",
+  "instruments": null,
+  "task": "\\b(?:currents?|speed|direction|velocit\\w*|flow\\w*|tid\\w*|ellipses?|principal ax[ie]s|subtidal|low-?pass\\w*|progressive vector|averag\\w*|hourly|bursts?|turbulen\\w*|despik\\w*|qartod|qc|flags?|clean\\w*|plot\\w*|figures?|graphs?)\\b",
+  "about": "\\b(?:vel3d\\w*|mavs\\w*|nortek|vectors?|point (?:current|velocity) meters?|single[- ]point|3-?d (?:current|velocity|point)\\w*|current meters?|near-?bed|bottom[- ]currents?|bottom boundary layer|benthic (?:currents?|flow)|VEL3D[ABC]\\d+)\\b"
+ },
+ {
+  "chunk_id": "task_tmpsf_vent_temperature",
+  "title": "Find which of the ASHES diffuse-flow thermistors are in warm water, and how their temperature follows the tide",
+  "instruments": null,
+  "task": "\\b(?:temperatures?|thermistors?|probes?|warm\\w*|hot\\w*|ambient|background|heat\\w*|tid\\w*|breath\\w*|modulat\\w*|hourly|daily|averag\\w*|qartod|qc|flags?|coverage|stuck|flat-?lin\\w*|plot\\w*|figures?|graphs?)\\b",
+  "about": "\\b(?:tmpsf\\w*|tempsfl\\w*|diffuse[- ](?:flow|vent\\w*)|vent (?:fluids?|temperatures?|thermistors?|array)|thermistor (?:arrays?|strings?)|temperature arrays?|hydrothermal|hot springs?|vents?)\\b"
+ }
+]

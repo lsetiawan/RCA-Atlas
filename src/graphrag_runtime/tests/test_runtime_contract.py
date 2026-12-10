@@ -12,24 +12,24 @@ class RuntimeContractTests(unittest.TestCase):
     def test_real_normalized_build_has_audited_counts(self):
         manifest = json.loads((NORMALIZED / "build_manifest.json").read_text())
         self.assertTrue(manifest["passed"])
-        self.assertEqual(manifest["counts"]["collections"], 15)
-        self.assertEqual(manifest["counts"]["source_files"], 107)
-        self.assertEqual(manifest["counts"]["node_records"], 23_610)
-        self.assertEqual(manifest["counts"]["nodes"], 22_144)
-        self.assertEqual(manifest["counts"]["chunks"], 6_663)
-        self.assertEqual(manifest["counts"]["edge_records"], 30_518)
-        self.assertEqual(manifest["counts"]["edge_facts"], 29_814)
-        self.assertEqual(manifest["counts"]["structured_records"], 154_948)
+        self.assertEqual(manifest["counts"]["collections"], 21)
+        self.assertEqual(manifest["counts"]["source_files"], 132)
+        self.assertEqual(manifest["counts"]["node_records"], 59_664)
+        self.assertEqual(manifest["counts"]["nodes"], 57_911)
+        self.assertEqual(manifest["counts"]["chunks"], 35_438)
+        self.assertEqual(manifest["counts"]["edge_records"], 78_327)
+        self.assertEqual(manifest["counts"]["edge_facts"], 77_517)
+        self.assertEqual(manifest["counts"]["structured_records"], 156_273)
 
     def test_each_embedding_file_retains_both_roles(self):
         rows = [json.loads(line) for line in (NORMALIZED / "source_files.jsonl").read_text().splitlines()]
         chunks = [row for row in rows if "embedding" in row["roles"]]
-        self.assertEqual(len(chunks), 15)
+        self.assertEqual(len(chunks), 21)   # one chunks file per collection
         for row in chunks:
             self.assertIn("embedding", row["roles"])
             self.assertIn("graph_node", row["roles"])
         auxiliary = [row for row in rows if "auxiliary" in row["roles"]]
-        self.assertEqual(len(auxiliary), 2)
+        self.assertEqual(len(auxiliary), 3)   # the Axial visual files and the website errata
 
     def test_api_database_role_has_no_base_table_grants(self):
         schema = (ROOT / "migrations/001_initial.sql").read_text()

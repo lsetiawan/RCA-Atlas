@@ -112,6 +112,180 @@ def prepare_rows(raw_rows: list[dict]) -> tuple[list[dict], list[dict]]:
     return prepared, repairs
 
 
+EARTHSCOPE_SNAPSHOT = Path(__file__).with_name("earthscope_stations.json")
+SEISMOMETER_CLASSES = {   # vertical sensor model -> how the station is described
+    "CMG-1T": "Broadband seismometer (Güralp CMG-1T, 360 s)",
+    "CMG-6TF": "Short-period seismometer (Güralp CMG-6TF, 1 s to 100 Hz)",
+}
+
+
+def _sensor_name(description: str) -> str:
+    """The sensor model, without the digitizer and gain: "CMG-1T, 360 s, 3000 V/m/s-DM-24 ..." -> "CMG-1T"."""
+    name, depth = "", 0
+    for ch in description.split("-DM-24", 1)[0]:
+        depth += (ch == "(") - (ch == ")")
+        if ch == "," and depth <= 0:
+            break
+        name += ch
+    return name.strip()
+
+
+def _component_order(channel: str) -> tuple:
+    return ("ZNE12".find(channel[2]) % 6, channel)
+
+
+def _rate(hz: float) -> str:
+    return f"{hz:g} Hz"
+
+
+def station_summary(station: dict) -> dict:
+    """What EarthScope says a station is: its seismometer class, channel groups, and whether it has closed."""
+    chans = station["channels"]
+    current = [c for c in chans if not c["end"]] or chans
+    closed = None if any(not c["end"] for c in chans) else max(c["end"] for c in chans)
+    groups: dict[tuple[str, float, str], list[str]] = collections.defaultdict(list)
+    for c in sorted(current, key=lambda c: (-c["sample_rate_hz"], c["channel"][:2], _component_order(c["channel"]))):
+        groups[(c["channel"][:2], c["sample_rate_hz"], _sensor_name(c["sensor"]))].append(c["channel"])
+    vertical = next((c for c in current if c["channel"][1] == "H" and c["channel"][2] == "Z"), None)
+    model = _sensor_name(vertical["sensor"]) if vertical else None
+    seismic = [f"{', '.join(dict.fromkeys(v))} at {_rate(rate)}" for (band, rate, _), v in groups.items() if band[1] == "H"]
+    other = [f"{', '.join(dict.fromkeys(v))} ({sensor}, {_rate(rate)})" for (band, rate, sensor), v in groups.items()
+             if band[1] in "ND" and sensor]
+    return {"class": SEISMOMETER_CLASSES.get(model or ""), "model": model, "seismic_channels": "; ".join(seismic),
+            "other_channels": "; ".join(other), "closed": closed}
+
+
+def correct_earthscope_rows(rows: list[dict], snapshot: dict) -> list[dict]:
+    """Replace Arcada's one-size station template with what EarthScope's metadata says.
+
+    Arcada calls every OO station broadband (or high-frequency) with BHZ, BHN and BHE. Eight are short-period
+    CMG-6TF stations with EH/SH channels, two Hydrate Ridge stations are broadband CMG-1T, and AXCC2 closed in
+    2021. Only the Description and Channels lines change; the original text hash stays in the audit trail.
+    """
+    corrections = []
+    for row in rows:
+        m = re.fullmatch(r"EARTHSCOPE-([A-Z0-9]{1,2})-([A-Z0-9]{1,5})(::desc)?", row["id"])
+        station = m and snapshot["stations"].get(f"{m.group(1)}.{m.group(2)}")
+        if not station:
+            continue
+        s = station_summary(station)
+        original = row.get("text") or ""
+        text = original
+
+        def describe(description: str) -> str:
+            if s["class"]:
+                description = re.sub(r"^(?:Broadband|High-frequency|Short-period) seismometer", s["class"], description)
+            if s["closed"]:
+                description = description.rstrip(". ") + f". Station closed: every channel ended {s['closed']} (EarthScope)."
+            return description
+
+        if m.group(3):   # the ::desc row is the bare description
+            text = describe(text.strip())
+        else:
+            text = re.sub(r"^Description: (.*)$", lambda d: "Description: " + describe(d.group(1)), text, flags=re.M)
+            # Only seismometer rows carry Arcada's BH template; other stations keep their own channel list.
+            if row.get("type") == "seismometer" and s["seismic_channels"]:
+                text = re.sub(r"^Channels: .*$", "Channels: " + s["seismic_channels"], text, flags=re.M)
+            if row.get("type") == "seismometer" and s["other_channels"]:
+                text = re.sub(r"^(Channels: .*)$", lambda c: c.group(1) + "\nOther sensors: " + s["other_channels"], text, flags=re.M)
+        if text == original:
+            continue
+        row["text"] = text
+        row["_repair"] = {**(row.get("_repair") or {}), "reason": "earthscope_station_metadata_corrected",
+                          "source_url": station["source_url"], "snapshot_retrieved_at": snapshot["retrieved_at"],
+                          "original_text_sha256": hashlib.sha256(original.encode()).hexdigest()}
+        corrections.append({"source_chunk_id": row["id"], "source_row_index": row["_source_row_index"],
+                            "reason": "earthscope_station_metadata_corrected", "seismometer": s["model"],
+                            "closed": s["closed"], "source_url": station["source_url"]})
+    return corrections
+
+
+CORRECTIONS = Path(__file__).with_name("corrections.json")
+RELEVANT = re.compile(r"\nRelevant instruments: [^\n]*")
+
+
+def apply_corrections(rows: list[dict], catalog: dict[str, dict], corrections: dict) -> list[dict]:
+    """Correct Arcada where an independent source shows it wrong (corrections.json, from audit_arcada.py).
+
+    Paper titles take the publisher's; an abstract that belongs to another paper is replaced by the paper's own, and
+    PDF front matter is led by the publisher's abstract; a paper's instrument links (its "Relevant instruments" line)
+    are those its own text supports; instrument positions and depths follow OOI's site pages. Each changed row keeps
+    its original text hash, and each change is listed in the audit.
+    """
+    papers = {c["doi"]: c for c in corrections.get("papers", [])}
+    links = {c["doi"]: c for c in corrections.get("links", [])}
+    instruments = {c["id"]: c for c in corrections.get("instruments", [])}
+    texts = collections.defaultdict(list)
+    for c in corrections.get("texts", []):
+        texts[c["id"]].append(c)
+    done, first_chunk = [], set()
+    for row in rows:
+        original, changes = row.get("text") or "", []
+        text = original
+        doi = normalized_doi(row) if row.get("type") == "paper" else None
+        fix = papers.get(doi or "")
+        if fix:
+            if fix.get("title") and row.get("title") != fix["title"]:
+                head, sep, rest = text.partition("\n")
+                if row.get("title") and row["title"] in head:       # the record's heading line repeats its title
+                    text = head.replace(row["title"], fix["title"], 1) + sep + rest
+                row["title"] = fix["title"]
+                changes.append("title")
+            if fix.get("abstract"):
+                head, _, rest = text.partition("\n\n")
+                tail = RELEVANT.search(rest)
+                text = f"{head}\n\n{fix['abstract']}" + (tail.group(0) if tail else "")
+                changes.append("abstract")
+            if fix.get("keywords") is not None and row.get("keywords") != fix["keywords"]:
+                row["keywords"] = fix["keywords"]
+                changes.append("keywords")
+            if fix.get("prepend_abstract") and doi not in first_chunk and re.search(r"::chunk0$", row["id"]):
+                text = f"Abstract (from the publisher): {fix['prepend_abstract']}\n\n{text}"
+                first_chunk.add(doi)
+                changes.append("abstract added before the front matter")
+        link = links.get(doi or "")
+        if link:
+            row["linked_instruments"] = list(link["linked_instruments"])
+            line = "\nRelevant instruments: " + ", ".join(link["linked_instruments"]) if link["linked_instruments"] else ""
+            text = RELEVANT.sub(line, text)
+            changes.append("instrument links")
+        inst = instruments.get(re.sub(r"::(?:desc|params)$", "", row["id"]))
+        if inst:
+            if inst.get("latitude") is not None:
+                text = re.sub(r"^Latitude: .*$", f"Latitude: {inst['latitude']}", text, flags=re.M)
+                text = re.sub(r"^Longitude: .*$", f"Longitude: {inst['longitude']}", text, flags=re.M)
+            elif "latitude" in inst:                    # a placeholder position, cleared
+                text = re.sub(r"^Latitude: .*\n?", f"Position: {inst['position_text']}\n", text, flags=re.M)
+                text = re.sub(r"^Longitude: .*\n?", "", text, flags=re.M)
+            if inst.get("depth_text"):
+                text = re.sub(r"^Depth: .*$", f"Depth: {inst['depth_text']}", text, flags=re.M)
+            changes.append("position and depth" if "latitude" in inst else "depth")
+        for t in texts.get(row["id"], []):
+            if "text" in t:
+                text = t["text"]
+            elif text.count(t["wrong"]) == 1:
+                text = text.replace(t["wrong"], t["right"])
+            else:
+                raise ValueError(f"text correction for {row['id']} does not match exactly once: {t['wrong']!r}")
+            changes.append("text")
+        if text != original:
+            row["text"] = text
+        if changes:
+            row["_repair"] = {**(row.get("_repair") or {}), "reason": "corrected_from_independent_source",
+                              "corrected": changes, "original_text_sha256": hashlib.sha256(original.encode()).hexdigest()}
+            done.append({"source_chunk_id": row["id"], "source_row_index": row["_source_row_index"], "corrected": changes,
+                         "reason": "; ".join(x["reason"] for x in (fix, link, inst, *texts.get(row["id"], [])) if x),
+                         "authority": next((x["authority"] for x in (fix, inst, *texts.get(row["id"], [])) if x and x.get("authority")), "the paper's own text"),
+                         **({"removed_links": link["removed"], "link_evidence": link["evidence"]} if link else {})})
+    for refdes, inst in instruments.items():
+        meta = catalog.get(refdes)
+        if meta:
+            for key in ("latitude", "longitude", "depth_m"):
+                if key in inst:
+                    meta[key] = inst[key]
+    return done
+
+
 def parent_key(row: dict) -> str:
     source_id = row["id"]
     if row.get("source") == "pdf":
@@ -162,6 +336,8 @@ def build(repo: Path, output: Path, audit_output: Path) -> None:
     raw_bytes = chunks_path.read_bytes()
     raw_rows = json.loads(raw_bytes)
     selected, repairs = prepare_rows(raw_rows)
+    station_snapshot = read_json(EARTHSCOPE_SNAPSHOT)
+    station_corrections = correct_earthscope_rows(selected, station_snapshot)
     commit = subprocess.run(
         ["git", "-C", str(repo), "rev-parse", "HEAD"], check=True, capture_output=True, text=True
     ).stdout.strip()
@@ -175,6 +351,7 @@ def build(repo: Path, output: Path, audit_output: Path) -> None:
     (output / "text").mkdir()
 
     instrument_catalog = {x["id"]: x for x in read_json(repo / "catalog" / "instruments.json")["instruments"]}
+    corrections = apply_corrections(selected, instrument_catalog, read_json(CORRECTIONS))
     paper_catalog = read_json(repo / "catalog" / "papers.json")["papers"]
     papers_by_doi = {(x.get("doi") or "").casefold(): x for x in paper_catalog if x.get("doi")}
     papers_by_title = {clean_text(x.get("title", "")).casefold(): x for x in paper_catalog if x.get("title")}
@@ -421,6 +598,8 @@ def build(repo: Path, output: Path, audit_output: Path) -> None:
         "checks": [
             "source revision and SHA recorded", "all 802 source rows retained",
             "six placeholder-only duplicate rows repaired with an explicit audit trail",
+            "EarthScope station rows corrected from a dated channel-metadata snapshot",
+            "rows corrected from independent sources (corrections.json) with their original text hashes",
             "unique namespaced node IDs", "relationship endpoint integrity",
             "every document has contiguous chunks", "nonempty normalized chunk text",
             "no undefined placeholders", "no HTML tags", "local text files exist",
@@ -431,7 +610,10 @@ def build(repo: Path, output: Path, audit_output: Path) -> None:
     audit_output.parent.mkdir(parents=True, exist_ok=True)
     audit_output.write_text(json.dumps({
         "created_at": now(), "source_rows": len(raw_rows), "retained_rows": len(selected),
-        "excluded_rows": [], "repaired_rows": repairs, "source_sha256": hashlib.sha256(raw_bytes).hexdigest(),
+        "excluded_rows": [], "repaired_rows": repairs, "earthscope_corrected_rows": station_corrections,
+        "corrected_rows": corrections,
+        "earthscope_snapshot_retrieved_at": station_snapshot["retrieved_at"],
+        "source_sha256": hashlib.sha256(raw_bytes).hexdigest(),
     }, indent=2) + "\n")
     if errors:
         raise RuntimeError("Validation failed: " + "; ".join(errors[:10]))
@@ -448,6 +630,9 @@ def build(repo: Path, output: Path, audit_output: Path) -> None:
         "retained_source_rows": len(selected),
         "excluded_source_rows": 0,
         "repaired_placeholder_rows": len(repairs),
+        "earthscope_corrected_rows": len(station_corrections),
+        "corrected_rows": len(corrections),
+        "earthscope_snapshot": {"file": EARTHSCOPE_SNAPSHOT.name, "retrieved_at": station_snapshot["retrieved_at"]},
         "chunks": len(chunks),
         "documents": len(documents),
         "documents_by_type": dict(collections.Counter(x["document_type"] for x in documents)),
@@ -464,6 +649,13 @@ def build(repo: Path, output: Path, audit_output: Path) -> None:
             "MIT covers repository-authored code and documentation; paper text and scraped third-party content retain their original rights.",
             "Eleven linked instrument identifiers absent from the source chunks are represented as unresolved reference nodes.",
             "Arcada paper chunks preserve the repository's existing overlapping chunk boundaries and were not rechunked.",
+            "Arcada describes every EarthScope OO station as broadband (or high-frequency) with BHZ, BHN and BHE; those "
+            "rows' Description and Channels lines are corrected from EarthScope's channel metadata, and the original text "
+            "hash is kept in source_row_repair.",
+            "Arcada was preliminary and not double checked. corrections.json (written by audit_arcada.py) corrects "
+            "paper titles to the publisher's, abstracts that belonged to other papers, paper-to-instrument links to those "
+            "the paper's own text supports, and instrument positions and depths to OOI's site pages; each corrected row "
+            "keeps its original text hash and the audit lists every change.",
         ],
     }
     (output / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")

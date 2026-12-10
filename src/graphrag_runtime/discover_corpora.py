@@ -27,16 +27,22 @@ COLLECTION_NAMES = {
     "AxialMonitoring": ("axial_monitoring", "OSU Axial monitoring"),
     "AxialEarthquakes/graphrag": ("axial_earthquakes", "Axial Seamount earthquakes"),
     "COSZOHub": ("coszo_hub", "COSZO Hub computational outputs"),
+    "DataRecipes": ("data_recipes", "Data download recipes"),
     "Datasheets/graphrag": ("datasheets", "Instrument datasheets"),
     "Figures/graphrag": ("figures", "Curated figures"),
     "FETCH": ("fetch", "FETCH acoustic ranging stations"),
     "Instruments": ("instruments", "RCA and COSZO instruments"),
     "Literature": ("literature", "Scientific literature"),
+    # A retrieval layer: the search leaves *_fulltext collections out unless a request names them (migration 003).
+    "LiteratureFullText": ("literature_fulltext", "Scientific literature full text"),
+    "LiteratureLinks": ("literature_links", "Scientific literature links to sensors and features"),
     "Nereus/graphrag": ("nereus", "Nereus operational data"),
     "OOIDASGeometry": ("ooi_das_geometry", "OOI RCA OptaSense DAS channel geometry"),
+    "OOIAssetManagement": ("ooi_asset_management", "OOI asset-management (deployments, serial numbers, calibrations)"),
     "PIPortal": ("pi_portal", "RCA PI data portal"),
     "QAQC/graphrag": ("qaqc", "RCA QA/QC capabilities"),
     "StationMetadata": ("station_metadata", "OOI StationXML metadata"),
+    "TaskRecipes": ("task_recipes", "Task code recipes"),
     "Websites": ("websites", "RCA and COSZO websites"),
     "coszo/graphrag": ("coszo_documents", "COSZO documents"),
 }
@@ -65,7 +71,7 @@ KNOWN_NODE_FILES = {
 }
 
 IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg"}
-KNOWN_AUXILIARY_FILES = {"visual_chunks.jsonl", "visual_summaries.jsonl"}
+KNOWN_AUXILIARY_FILES = {"visual_chunks.jsonl", "visual_summaries.jsonl", "errata.jsonl"}
 TIME_KEYS = ("created_at", "built_at_utc", "generated_at", "generated_at_utc", "audit_date")
 
 

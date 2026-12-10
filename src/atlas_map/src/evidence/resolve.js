@@ -29,7 +29,13 @@ function indexOf(bundle) {
   for (const s of bundle.sensors ?? []) {
     byInstrument.set(s.instrumentId, s);
     if (s.arcadaId) byArcada.set(s.arcadaId, s);
-    for (const code of [s.id, s.refdes]) if (code) byCode.set(code.toUpperCase(), s);
+    // Its own id and refdes, and every alias the corpus names it by (OOI's reference designator for a PI instrument,
+    // an OBS's EarthScope station, a COSZO station's EarthScope name, which several of its instruments share).
+    for (const code of new Set([s.id, s.refdes, ...(s.aliases ?? [])])) {
+      if (!code) continue;
+      const k = code.toUpperCase();
+      byCode.set(k, [...(byCode.get(k) ?? []), s]);
+    }
     for (const u of new Set([...(s.sources ?? []), ...(s.access ?? []).map(a => a.url)])) {
       if (!u) continue;
       const k = normUrl(u); byUrl.set(k, [...(byUrl.get(k) ?? []), s]);
@@ -46,7 +52,15 @@ function indexOf(bundle) {
     }
   }
   const siteNames = [...names].sort((a, b) => b[0].length - a[0].length);
-  const idx = { byInstrument, byArcada, byCode, byUrl, siteNames };
+  // Sensors by their reference designator's site and node (RS01SBPD-DP01A), for a code no sensor carries.
+  const byNode = new Map();
+  for (const s of bundle.sensors ?? []) {
+    for (const code of [s.refdes, ...(s.aliases ?? [])]) {
+      const m = /^([A-Z0-9]{8}-[A-Z0-9]{5})-/i.exec(code ?? "");
+      if (m && !(byNode.get(m[1].toUpperCase()) ?? []).includes(s)) byNode.set(m[1].toUpperCase(), [...(byNode.get(m[1].toUpperCase()) ?? []), s]);
+    }
+  }
+  const idx = { byInstrument, byArcada, byCode, byUrl, byNode, siteNames };
   cache.set(bundle, idx);
   return idx;
 }
@@ -66,10 +80,28 @@ function sensorsIn(text, idx) {
   const found = [];
   const add = s => { if (s && !found.includes(s)) found.push(s); };
   for (const m of text.matchAll(/station_([A-Z0-9]{2})_([A-Z0-9]{3,6})\b|\/mda\/([A-Z0-9]{2})\/([A-Z0-9]{3,6})\b|[A-Z0-9]+(?:-[A-Z0-9]+){1,4}/gi)) {
-    if (m[1] || m[3]) add(idx.byCode.get(`EARTHSCOPE-${m[1] ?? m[3]}-${m[2] ?? m[4]}`.toUpperCase()));
-    else add(idx.byCode.get(m[0].toUpperCase()));
+    const code = m[1] || m[3] ? `EARTHSCOPE-${m[1] ?? m[3]}-${m[2] ?? m[4]}` : m[0];
+    for (const s of idx.byCode.get(code.toUpperCase()) ?? []) add(s);
   }
   return found;
+}
+
+// A reference designator no sensor carries (a profiler's engineering stream RS01SBPD-DP01A-00-ENG000000, an instrument
+// only Nereus lists) stands for its node's sensors, so its site; used only when the text names no sensor at all.
+function nodeSensorsIn(text, idx) {
+  const found = [];
+  for (const m of text.matchAll(/\b((?:RS|CE)\d{2}[A-Z0-9]{4}-[A-Z0-9]{5})-(?:[A-Z0-9]{2}-)?[A-Z0-9]{9}\b/gi)) {
+    for (const s of idx.byNode.get(m[1].toUpperCase()) ?? []) if (!found.includes(s)) found.push(s);
+  }
+  return found;
+}
+
+// A node's site: the one holding most of its sensors (ASHES's node spans two map sites).
+function nodeSite(sensors, bundle) {
+  const count = new Map();
+  for (const s of sensors) if (s.site) count.set(s.site, (count.get(s.site) ?? 0) + 1);
+  const best = [...count].sort((a, b) => b[1] - a[1])[0];
+  return best ? siteItem(bundle.siteById[best[0]]) : null;
 }
 
 // One sensor is that sensor; several at one site are the site; spread over sites, the first named.
@@ -145,20 +177,30 @@ export function readableExcerpt(text) {
 }
 
 function locate(cite, hits, idx, bundle) {
+  // A download recipe's type overview lists every instrument of a type, across sites: no one place is its location.
+  if (/^RECIPE-SOURCE-recipe_type_/.test(cite.id ?? "")) return null;
   // 1. Instrument ids: the source itself, or the instrument chunk behind it.
   for (const id of [cite.id, ...hits.flatMap(h => [h.chunk_id, ...(h.citations ?? []).map(c => c.source_id)])]) {
     const m = /^(ARCADA-)?INSTRUMENT-(?:CHUNK-)?([0-9a-f]+)$/i.exec(id ?? "");
     const s = m && (m[1] ? idx.byArcada.get(`ARCADA-INSTRUMENT-${m[2]}`) : idx.byInstrument.get(`INSTRUMENT-${m[2].slice(0, 18)}`));
     if (s) return sensorItem(s, bundle);
   }
+  // 1b. A paper that is one instrument's own source (its DOI): that instrument. A record of SCPR unit 001 from its
+  // paper names the cabled SCPR it came before, which step 2 took for its place.
+  if (/^https?:\/\/(?:dx\.)?doi\.org\//i.test(cite.url ?? "")) {
+    const owners = idx.byUrl.get(normUrl(cite.url)) ?? [];
+    if (owners.length === 1) return sensorItem(owners[0], bundle);
+  }
   const urls = [cite.url, ...hits.flatMap(h => (h.citations ?? []).map(c => c.url))].filter(Boolean);
   const titles = [cite.title, ...hits.map(h => h.title)].filter(Boolean);
   const texts = [...titles, ...hits.flatMap(h => [JSON.stringify(h.metadata ?? {}), h.excerpt])].filter(Boolean);
   // 2. A refdes, canonical id, or EarthScope station in the titles, metadata, excerpts or URL.
-  const named = oneOf(sensorsIn([...texts, ...urls].join("\n"), idx), bundle);
+  const all = [...texts, ...urls].join("\n");
+  const named = oneOf(sensorsIn(all, idx), bundle) ?? nodeSite(nodeSensorsIn(all, idx), bundle);
   if (named) return named;
-  // 3. A DAS experiment's portal route.
-  const route = dasRoute(urls, titles);
+  // 3. A DAS experiment's portal route: the cited route's own URL first. Its record also cites its other routes, and
+  // matching those first put every 2021 route (south cable, Silixa) on the north cable.
+  const route = (cite.url && dasRoute([cite.url], [])) ?? dasRoute(urls, titles);
   if (route) return cableItem(route, bundle);
   // 4. A URL that is a sensor's own data or documentation page.
   for (const u of urls) {
@@ -193,11 +235,15 @@ function countOf(response, ev) {
 }
 
 export function resolveEvidence(response, bundle) {
-  if (!response || typeof response !== "object") return { located: [], documents: [], events: null, count: null };
+  if (!response || typeof response !== "object") return { located: [], documents: [], downloads: [], events: null, count: null };
   const idx = indexOf(bundle), hits = Array.isArray(response.hits) ? response.hits : [];
   const located = [], documents = [];
+  // Only the sources the answer cites are its evidence: retrieval also returns related records (the 2021 and 2024
+  // DAS pages beside a multi-span answer) that would crowd the map. An answer that cites nothing keeps them all.
+  const cited = citedNumbers(response.answer);
   (response.answer_citations ?? []).forEach((cite, i) => {
     const n = i + 1, behind = hitsFor(cite, hits);
+    if (cited.size && !cited.has(n)) return;
     const title = cite.title || behind[0]?.title || cite.id;
     let { excerpt, quote } = readableExcerpt(behind.map(h => h.excerpt).find(Boolean));
     const item = locate(cite, behind, idx, bundle);
@@ -206,9 +252,44 @@ export function resolveEvidence(response, bundle) {
     if (item) located.push({ n, ...item, title, excerpt, quote, sourceUrl: cite.url || null });
     else documents.push({ n, title, url: cite.url || null, excerpt, quote });
   });
+  // Several sources on one cable or sensor (the six 2021 DAS routes) are one place on the map: each item names
+  // the first of them, its lead, and the lead carries all their numbers.
+  const first = new Map();
+  for (const x of located) {
+    const key = `${x.kind}:${x.id}`;
+    if (!first.has(key)) first.set(key, { ...x, ns: [] });
+    x.lead = first.get(key).n; first.get(key).ns.push(x.n);
+  }
+  for (const x of located) if (x.n === x.lead) x.ns = first.get(`${x.kind}:${x.id}`).ns;
   const ev = events(response.events);
-  return { located, documents, events: ev?.length ? ev : null, count: countOf(response, ev) };
+  return { located, documents, downloads: downloadsOf(response), events: ev?.length ? ev : null, count: countOf(response, ev) };
 }
 
-// The evidence the ← / → tour steps through: the located items, or the quake events.
-export const tourOf = ev => (ev?.located?.length ? ev.located : ev?.events ?? []);
+// Download routes the answer cites (the PI data portal's directories), each once, in source order. Every route is
+// listed when the answer cites nothing at all, so an answer without citations still says where to download.
+const PORTAL = /^https?:\/\/piweb\.ooirsn\.uw\.edu\/./i;
+
+// The source numbers an answer cites: [3], [1, 2], and ranges [1-6] (any hyphen or dash).
+export function citedNumbers(answer) {
+  const cited = new Set();
+  for (const [, inner] of String(answer ?? "").matchAll(/\[([\d,\s–\u2010-\u2012-]+)\]/g)) {
+    for (const part of inner.split(",")) {
+      const [a, b] = part.split(/[–\u2010-\u2012-]/).map(v => parseInt(v, 10));
+      if (Number.isFinite(a)) for (let k = a; k <= (Number.isFinite(b) && b - a < 200 ? b : a); k++) cited.add(k);
+    }
+  }
+  return cited;
+}
+
+function downloadsOf(response) {
+  const cited = citedNumbers(response.answer);
+  const routes = (response.answer_citations ?? []).map((c, i) => ({ n: i + 1, title: c.title || c.url, url: c.url || "" }))
+    .filter(r => PORTAL.test(r.url));
+  // An answer that cites sources lists only the routes it cites (none for "who developed it"); one citing nothing lists them all.
+  const chosen = cited.size ? routes.filter(r => cited.has(r.n)) : routes;
+  const seen = new Set();
+  return chosen.filter(r => !seen.has(r.url) && seen.add(r.url));
+}
+
+// The evidence the ← / → tour steps through: one stop per place on the map (each lead), or the quake events.
+export const tourOf = ev => (ev?.located?.length ? ev.located.filter(x => (x.lead ?? x.n) === x.n) : ev?.events ?? []);

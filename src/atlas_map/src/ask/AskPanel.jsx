@@ -39,7 +39,19 @@ function stats(e) {
     const { n, day, tz, today } = ev.count;
     return [n != null && `${plural(n, "earthquake")}${today ? " so far" : ""}`, day && `${day} ${zoneAbbr(tz, new Date(`${day}T12:00:00Z`))}`, secs, model].filter(Boolean).join(" · ");
   }
-  return [`${ev.located.length} on the map`, plural(ev.documents.length, "document"), secs, model].filter(Boolean).join(" · ");
+  return [`${ev.located.filter(x => (x.lead ?? x.n) === x.n).length} on the map`, plural(ev.documents.length, "document"), secs, model].filter(Boolean).join(" · ");
+}
+
+// A script in an answer (a download recipe's), shown as written, with a button that copies it.
+function CodeBlock({ lang, text }) {
+  const [copied, setCopied] = useState(false);
+  return (
+    <div className="ask-code">
+      <div className="ask-code-head"><span className="mono">{lang || "code"}</span>
+        <button type="button" onClick={() => { navigator.clipboard?.writeText(text); setCopied(true); }}>{copied ? "Copied" : "Copy"}</button></div>
+      <pre className="mono"><code>{text}</code></pre>
+    </div>
+  );
 }
 
 // Ask Atlas: the left sidebar. The thread of questions and answers; the shown answer's evidence is on the map
@@ -49,6 +61,7 @@ function stats(e) {
 export default function AskPanel({ bundle, evidence, activeN, hoverN, panelOpen = false, onShow, onHover, onSelect, onOpenChange }) {
   const [open, setOpen] = useState(askStartsOpen);
   const [entries, setEntries] = useState([]), [draft, setDraft] = useState(""), [model, setModel] = useState("auto");
+  const [code, setCode] = useState(false);   // the Code toggle: answers are scripts from tested recipes
   const busy = entries.some(e => e.status === "pending");
   const threadRef = useRef(null), abortRef = useRef(null), nextId = useRef(1);
 
@@ -62,11 +75,11 @@ export default function AskPanel({ bundle, evidence, activeN, hoverN, panelOpen 
   }, [open, onOpenChange]);
   useEffect(() => () => abortRef.current?.abort(), []);
 
-  const run = async (id, q, m) => {
+  const run = async (id, q, m, c) => {
     abortRef.current?.abort();
     const ctl = (abortRef.current = new AbortController());
     let r;
-    try { r = await askAtlas(q, { model: m, signal: ctl.signal }); } catch { return; }   // aborted: a newer question took over
+    try { r = await askAtlas(q, { model: m, code: c, signal: ctl.signal }); } catch { return; }   // aborted: a newer question took over
     const ev = r.ok ? { id, ...resolveEvidence(r.data, bundle) } : null;
     setEntries(list => list.map(e => (e.id !== id ? e : r.ok ? { ...e, status: "ok", data: r.data, ms: r.ms, ev } : { ...e, status: "error", message: r.message })));
     if (ev) onShow(ev);
@@ -75,11 +88,11 @@ export default function AskPanel({ bundle, evidence, activeN, hoverN, panelOpen 
     const q = question.trim();
     if (q.length < 2 || busy) return;
     const id = nextId.current++;
-    setEntries(list => [...list, { id, q, model, status: "pending" }]);
+    setEntries(list => [...list, { id, q, model, code, status: "pending" }]);
     setDraft("");
-    run(id, q, model);
+    run(id, q, model, code);
   };
-  const retry = e => { setEntries(list => list.map(x => (x.id === e.id ? { ...x, status: "pending" } : x))); run(e.id, e.q, e.model); };
+  const retry = e => { setEntries(list => list.map(x => (x.id === e.id ? { ...x, status: "pending" } : x))); run(e.id, e.q, e.model, e.code); };
 
   // The newest question scrolls into view (its headline at the top) when asked and when answered.
   const last = entries[entries.length - 1];
@@ -134,8 +147,10 @@ export default function AskPanel({ bundle, evidence, activeN, hoverN, panelOpen 
       </div>
       <form className="ask-composer" onSubmit={e => { e.preventDefault(); ask(draft); }}>
         <textarea data-ask-composer="" aria-label="Ask a question" rows="1" value={draft}
-          placeholder={entries.length ? "Ask a follow-up…" : "Ask the Atlas…"} onChange={e => setDraft(e.target.value)}
+          placeholder={code ? "Ask for code…" : entries.length ? "Ask a follow-up…" : "Ask the Atlas…"} onChange={e => setDraft(e.target.value)}
           onKeyDown={e => { if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); ask(draft); } }} />
+        <button type="button" className="ask-code-toggle" aria-pressed={code} onClick={() => setCode(c => !c)}
+          title="Answer with a script from a tested recipe">Code</button>
         <label className="ask-model"><span className="sr-only">Answer model</span>
           <select aria-label="Answer model" value={model} onChange={e => setModel(e.target.value)}>
             {MODELS.map(([v, label]) => <option key={v} value={v}>{label}</option>)}
@@ -146,6 +161,9 @@ export default function AskPanel({ bundle, evidence, activeN, hoverN, panelOpen 
     </aside>
   );
 }
+
+// A row's source numbers: "4", "1–6", or "1, 3, 7".
+const numbers = ns => (ns.length > 2 && ns.every((v, i) => !i || v === ns[i - 1] + 1) ? `${ns[0]}–${ns.at(-1)}` : ns.join(", "));
 
 function Entry({ e, shown, hl, activeN, tour, onShow, onHover, onSelect, onStep, onRetry }) {
   const ev = e.ev;
@@ -181,14 +199,15 @@ function Entry({ e, shown, hl, activeN, tour, onShow, onHover, onSelect, onStep,
     return runs.map(r => (r.cites ? <span key={r.i} className="cites">{r.cites.map(c => cite(c.n, c.i, c.to))}</span>
       : r.t === "b" ? <strong key={r.i}>{r.v}</strong> : <Fragment key={r.i}>{r.v}</Fragment>));
   };
-  const row = (n, cells, color, extra) => {
-    const on = live && hl === n, active = live && activeN === n;
+  // ns: the sources one row stands for (a cable cited by six routes is one row); the first is the one it selects.
+  const row = (n, cells, color, extra, ns = [n]) => {
+    const on = live && ns.includes(hl), active = live && ns.includes(activeN);
     return (
       <Fragment key={n}>
         <tr className={`${on ? "on" : ""}${active ? " active" : ""}`} style={{ "--c": color }} tabIndex={live ? 0 : -1}
           onMouseEnter={() => hover(n)} onMouseLeave={() => hover(null)} onClick={() => live && onSelect(n)}
           onKeyDown={k => { if (live && (k.key === "Enter" || k.key === " ")) { k.preventDefault(); onSelect(n); } }}>
-          <td className="i">{n}</td>{cells}
+          <td className="i">{numbers(ns)}</td>{cells}
         </tr>
         {active && extra && <tr className="ex"><td /><td colSpan={3}>{extra}</td></tr>}
       </Fragment>
@@ -213,16 +232,30 @@ function Entry({ e, shown, hl, activeN, tour, onShow, onHover, onSelect, onStep,
       {e.status === "ok" && (
         <>
           <div className="ask-answer">
-            {blocks.map((b, i) => (b.type === "h" ? <h3 key={i}>{inline(b.parts)}</h3>
+            {blocks.map((b, i) => (b.type === "code" ? <CodeBlock key={i} lang={b.lang} text={b.text} />
+              : b.type === "h" ? <h3 key={i}>{inline(b.parts)}</h3>
               : b.type === "li" ? <p key={i} className={`li l${b.level}`}>{inline(b.parts)}</p> : <p key={i}>{inline(b.parts)}</p>))}
           </div>
+          {ev.downloads?.length > 0 && (
+            <>
+              <div className="ask-label"><span>Where to download</span></div>
+              <ul className="ask-reading ask-downloads">
+                {ev.downloads.map(d => (
+                  <li key={d.url} className={live && hl === d.n ? "on" : ""} onMouseEnter={() => hover(d.n)} onMouseLeave={() => hover(null)}>
+                    <span className="mono">{d.n}</span>
+                    <span><a href={d.url} target="_blank" rel="noreferrer">{d.title} ↗</a><span className="url mono">{d.url.replace(/^https?:\/\//, "")}</span></span>
+                  </li>
+                ))}
+              </ul>
+            </>
+          )}
           {ev.located.length > 0 && (
             <>
               <div className="ask-label"><span id={`ev-${e.id}`}>Evidence on the map</span>{stepper}</div>
               <table className="ask-table" aria-labelledby={`ev-${e.id}`}>
                 <thead><tr><th>#</th><th>Instrument</th><th>Site</th><th className="r">Depth</th></tr></thead>
-                <tbody>{ev.located.map(x => row(x.n, <><td className={x.kind === "site" ? "k-site" : undefined}>{x.kind === "site" ? "site" : x.code}</td><td>{x.site}</td><td className="r">{fmtDepth(x.depth)}</td></>, x.color,
-                  x.excerpt && (x.quote ? <q>{x.excerpt}</q> : x.excerpt)))}</tbody>
+                <tbody>{ev.located.filter(x => (x.lead ?? x.n) === x.n).map(x => row(x.n, <><td className={x.kind === "site" ? "k-site" : undefined}>{x.kind === "site" ? "site" : x.code}</td><td>{x.site}</td><td className="r">{fmtDepth(x.depth)}</td></>, x.color,
+                  x.excerpt && (x.quote ? <q>{x.excerpt}</q> : x.excerpt), x.ns ?? [x.n]))}</tbody>
               </table>
             </>
           )}
